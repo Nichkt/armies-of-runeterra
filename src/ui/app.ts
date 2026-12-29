@@ -13,6 +13,7 @@ import { button, clear, h, modal, toast } from './dom';
 import { GameScreen } from './game-screen';
 import { storage } from './storage';
 import { Coach, tutorialGame } from './tutorial';
+import { HeroLineup, TitleBattle } from './title-scene';
 
 const DISCLAIMER =
   "Armies of Runeterra is a non-commercial fan project. It isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, League of Legends and Runeterra are trademarks or registered trademarks of Riot Games, Inc. Gameplay is inspired by Jagex's FunOrb title Armies of Gielinor. All art is drawn procedurally in code.";
@@ -34,6 +35,7 @@ function randomChampion(regions: readonly PlayableRegionId[]): string {
 export class App {
   private root: HTMLElement;
   private game: GameScreen | null = null;
+  private scene: { destroy(): void }[] = [];
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -42,6 +44,8 @@ export class App {
   private reset(): void {
     this.game?.destroy();
     this.game = null;
+    this.scene.forEach((s) => s.destroy());
+    this.scene = [];
     document.querySelectorAll('.overlay').forEach((o) => o.remove());
     clear(this.root);
   }
@@ -52,39 +56,48 @@ export class App {
     this.reset();
     const auto = storage.loadAutosave();
     const slot = storage.loadSlot();
-    const crest = h('canvas', { class: 'crest', width: 640, height: 120 });
+    const bg = h('canvas', { class: 'title-bg' }) as HTMLCanvasElement;
+    const lineup = h('canvas', { class: 'title-lineup' }) as HTMLCanvasElement;
+    const caption = h('div', { class: 'title-caption' });
     this.root.append(
       h(
         'div',
-        { class: 'screen title-screen' },
-        crest,
-        h('h1', { class: 'logo' }, 'Armies of ', h('span', {}, 'Runeterra')),
-        h('p', { class: 'tagline' }, 'Command a nation, summon an army, march on the world.'),
+        { class: 'title-screen' },
+        bg,
+        h('div', { class: 'title-shade' }),
         h(
           'div',
-          { class: 'title-menu' },
-          auto ? button(`Continue: ${auto.mapName}, round ${auto.round}`, () => this.play(auto), 'primary', { 'data-testid': 'continue' }) : null,
-          button('Skirmish', () => this.skirmish(), auto ? '' : 'primary', { 'data-testid': 'skirmish' }),
-          button('Campaign', () => this.campaign(), '', { 'data-testid': 'campaign' }),
-          button(storage.settings().tutorialDone ? 'Tutorial' : 'Tutorial (new? start here)', () => this.tutorial(), '', { 'data-testid': 'tutorial' }),
-          slot ? button(`Load saved game (${slot.mapName}, round ${slot.round})`, () => this.play(slot)) : null,
-          button('Codex', () => this.codex(), '', { 'data-testid': 'codex' }),
-          button('How to play', () => this.rules(), '', { 'data-testid': 'rules' }),
+          { class: 'title-front' },
+          h(
+            'div',
+            { class: 'title-left' },
+            h('h1', { class: 'logo' }, h('small', {}, 'Armies of'), h('span', {}, 'Runeterra')),
+            h('div', { class: 'logo-rule' }, h('i', {})),
+            h('p', { class: 'tagline' }, 'Command a nation, summon an army, march on the world.'),
+            h(
+              'div',
+              { class: 'title-menu' },
+              auto ? button(`Continue: ${auto.mapName}, round ${auto.round}`, () => this.play(auto), 'primary', { 'data-testid': 'continue' }) : null,
+              button('Skirmish', () => this.skirmish(), auto ? '' : 'primary', { 'data-testid': 'skirmish' }),
+              button('Campaign', () => this.campaign(), '', { 'data-testid': 'campaign' }),
+              button(storage.settings().tutorialDone ? 'Tutorial' : 'Tutorial (new? start here)', () => this.tutorial(), '', { 'data-testid': 'tutorial' }),
+              slot ? button(`Load saved game (${slot.mapName}, round ${slot.round})`, () => this.play(slot)) : null,
+              button('Codex', () => this.codex(), '', { 'data-testid': 'codex' }),
+              button('How to play', () => this.rules(), '', { 'data-testid': 'rules' }),
+            ),
+          ),
+          lineup,
         ),
+        caption,
         h('p', { class: 'disclaimer' }, DISCLAIMER),
       ),
     );
-    this.drawCrest(crest);
-  }
-
-  private drawCrest(c: HTMLCanvasElement): void {
-    const ctx = c.getContext('2d')!;
-    const units = PLAYABLE_REGIONS.map((r) => REGION_UNITS[r][Math.min(10, 4 + (r.length % 6))]);
-    units.forEach((u, i) => {
-      const img = new Image();
-      img.onload = () => ctx.drawImage(img, 10 + i * 57, 20 + (i % 2) * 18, 64, 64);
-      img.src = unitIcon(u, REGIONS[u.region].secondary, 64);
-    });
+    this.scene.push(new HeroLineup(lineup));
+    try {
+      this.scene.push(new TitleBattle(bg, (t) => (caption.textContent = t)));
+    } catch {
+      /* the backdrop is decorative */
+    }
   }
 
   // ------------------------------------------------------------------ skirmish

@@ -32,6 +32,17 @@ export function unitSprite(def: UnitDef, teamColor: string, back = false): HTMLC
   return c;
 }
 
+/** A high-resolution render of a unit (title screen hero art); same layout as unitSprite but `res`× larger. */
+export function heroSprite(def: UnitDef, teamColor: string, res = 6, yaw = 0): HTMLCanvasElement {
+  const key = `hero|${def.id}|${teamColor}|${res}|${yaw}`;
+  let c = cache.get(key);
+  if (c) return c;
+  const draw = lookFor(def);
+  c = renderModel((g) => draw({ g, team: teamColor, st: ST[def.region] }), { w: SPRITE_W, h: SPRITE_H, ax: ANCHOR_X, ay: ANCHOR_Y, res, outline: res * 0.55, yaw });
+  cache.set(key, c);
+  return c;
+}
+
 export type Variant = 'normal' | 'gray' | 'white' | 'red';
 
 /** Cached recoloured variants: greyed out (already acted), solid white (summon flash) or red (hit flash). */
