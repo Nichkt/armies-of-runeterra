@@ -20,6 +20,7 @@ import {
   summoners,
   summonOptions,
   summonTiles,
+  affordableSummons,
   terrainAt,
   unitAt,
   ultArea,
@@ -1187,21 +1188,41 @@ export class GameScreen {
       return;
     }
     const ready = this.state.units.filter((u) => u.owner === this.state.current && !u.acted).length;
-    if (ready && this.settings.confirmEndTurn) {
+    const p = currentPlayer(this.state);
+    const buyable = affordableSummons(this.state, p.id);
+    const idle = ready > 0 && this.settings.confirmEndTurn;
+    if (idle || buyable.length) {
       let close = () => {};
+      const best = buyable.reduce<UnitDef | null>((a, d) => (!a || d.cost > a.cost ? d : a), null);
       const box = h(
         'div',
-        { class: 'confirm' },
-        h('h2', {}, 'End turn?'),
-        h('p', {}, `${ready} unit${ready > 1 ? 's have' : ' has'} not acted yet.`),
+        { class: 'confirm', 'data-testid': 'end-turn-warning' },
+        h('h2', {}, buyable.length ? 'Unspent gold' : 'End turn?'),
+        buyable.length
+          ? h(
+              'p',
+              { class: 'gold-warning' },
+              `You still have ${p.mana} gold, enough to summon ${best!.name} (${best!.cost})`,
+              buyable.length > 1 ? ` or ${buyable.length - 1} other option${buyable.length > 2 ? 's' : ''}` : '',
+              '.',
+            )
+          : null,
+        idle ? h('p', {}, `${ready} unit${ready > 1 ? 's have' : ' has'} not acted yet.`) : null,
         h(
           'div',
           { class: 'row' },
-          button('End Turn', () => {
+          buyable.length
+            ? button('Back to summon', () => {
+                close();
+                this.setMode({ kind: 'idle' });
+                this.openSummon();
+              }, 'gold', { 'data-testid': 'warn-summon' })
+            : null,
+          button(buyable.length ? 'End turn anyway' : 'End Turn', () => {
             close();
             void this.run({ type: 'endTurn' });
           }, 'primary', { 'data-testid': 'confirm-end' }),
-          button('Keep playing', () => close()),
+          button('Keep playing', () => close(), '', { 'data-testid': 'warn-back' }),
         ),
       );
       close = modal(box, { dismissable: true });

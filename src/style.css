@@ -1122,6 +1122,11 @@ select:disabled {
   justify-content: center;
 }
 
+.confirm .gold-warning {
+  color: #f0d58a;
+  font-size: 1.05em;
+}
+
 .rules li {
   margin: 4px 0;
   line-height: 1.5;

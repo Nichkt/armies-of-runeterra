@@ -90,8 +90,21 @@ test('skirmish: pick a champion, act with it, summon at a Nexus, end turn, AI pl
   await page.evaluate((p) => (window as unknown as { aor: { game: DebugGame } }).aor.game.clickTile(p), tile);
   await expect.poll(async () => (await game(page)).units.length).toBe(before + 1);
 
-  // End turn; the AI takes its turn and control returns to the human in round 2.
+  // Ending the turn with gold that could still summon something warns first; "Back to summon" reopens the shop.
+  await page.evaluate(() => {
+    (window as unknown as { aor: { game: DebugGame } }).aor.game.gameState.players[0].mana = 100;
+  });
   await page.getByTestId('end-turn').click();
+  await expect(page.getByTestId('end-turn-warning')).toContainText('You still have 100 gold');
+  await page.getByTestId('warn-summon').click();
+  await expect(page.getByTestId('summon-panel')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('summon-panel')).toHaveCount(0);
+  expect((await game(page)).round).toBe(1);
+
+  // Ignore the warning; the AI takes its turn and control returns to the human in round 2.
+  await page.getByTestId('end-turn').click();
+  await page.getByTestId('confirm-end').click();
   await expect.poll(async () => { const g = await game(page); return g.round === 2 && g.current === 0; }, { timeout: 30_000 }).toBe(true);
   await expect(page.getByText('Round 2/')).toBeVisible();
   expect(errors).toEqual([]);

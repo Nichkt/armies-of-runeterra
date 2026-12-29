@@ -84,6 +84,14 @@ export function summonOptions(state: GameState, playerId: number): { def: UnitDe
   return out;
 }
 
+/** Units the player could summon right now: unlocked, affordable and with a free tile next to an owned Nexus. */
+export function affordableSummons(state: GameState, playerId: number): UnitDef[] {
+  const p = state.players[playerId];
+  return summonOptions(state, playerId)
+    .filter((o) => !o.locked && o.def.cost <= p.mana && summonTiles(state, playerId, o.def).length > 0)
+    .map((o) => o.def);
+}
+
 export function ownNexuses(state: GameState, playerId: number): Structure[] {
   return state.structures.filter((s) => s.kind === 'nexus' && s.owner === playerId);
 }

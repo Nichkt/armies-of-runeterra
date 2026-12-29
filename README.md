@@ -56,7 +56,7 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | C | Capture after moving your champion onto a structure |
 | R | Cast your champion's ultimate |
 | S | Summon menu |
-| E | End turn |
+| E | End turn (warns if units are idle or your gold could still summon something) |
 | [ / Q, ] | Rotate the board 90° left or right |
 | Arrows / A / D, mouse drag | Pan |
 | + / −, mouse wheel | Zoom |

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyCommand, createGame, deserialize, gainAllegiance, serialize } from '../src/core/game';
 import { previewAttack, strikeDamage } from '../src/core/combat';
 import { reachable } from '../src/core/pathfinding';
-import { allegianceLevel, idx, incomeFor, structureAt, summonOptions } from '../src/core/queries';
+import { affordableSummons, allegianceLevel, idx, incomeFor, structureAt, summonOptions } from '../src/core/queries';
 import type { GameState, PlayableRegionId, Unit } from '../src/core/types';
 import { MAPS } from '../src/data/maps';
 import { getDef, REGION_UNITS } from '../src/data/units';
@@ -41,6 +41,21 @@ describe('setup', () => {
     expect(s.players[0].vp).toBe(50);
     expect(s.players[1].vp).toBe(25);
     expect(s.current).toBe(0);
+  });
+
+  it('lists affordable summons only while gold and a free Nexus tile allow it', () => {
+    const s = duel();
+    s.players[0].mana = 0;
+    expect(affordableSummons(s, 0)).toEqual([]);
+    s.players[0].mana = 1000;
+    const all = affordableSummons(s, 0);
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.every((d) => d.cost <= 1000)).toBe(true);
+    const nexus = s.structures.find((st) => st.kind === 'nexus' && st.owner === 0)!;
+    for (const [dx, dy] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      if (!s.units.some((u) => u.x === nexus.x + dx && u.y === nexus.y + dy)) place(s, 0, GAREN, nexus.x + dx, nexus.y + dy);
+    }
+    expect(affordableSummons(s, 0)).toEqual([]);
   });
 
   it('gives every player the Nexus beside their start on every map', () => {
