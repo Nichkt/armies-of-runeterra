@@ -57,9 +57,14 @@ export function currentPlayer(state: GameState): Player {
   return state.players[state.current];
 }
 
+/** Mastery cap: a single-region army can reach its tier-11 finale, a two-region army stops at 10. */
+export function allegianceCap(player: Player): number {
+  return player.regions.length === 1 ? 11 : 10;
+}
+
 export function allegianceLevel(player: Player, region: PlayableRegionId): number {
   const pts = player.allegiance[region] ?? 0;
-  return Math.min(11, 2 + Math.floor(pts / ALLEGIANCE_PER_LEVEL));
+  return Math.min(allegianceCap(player), 2 + Math.floor(pts / ALLEGIANCE_PER_LEVEL));
 }
 
 export function maxAllegiance(player: Player): number {
@@ -77,7 +82,10 @@ export function summonOptions(state: GameState, playerId: number): { def: UnitDe
   if (!hasChampion(state, playerId) && p.champion) out.push({ def: getDef(p.champion), locked: null });
   for (const r of p.regions) {
     const lvl = allegianceLevel(p, r);
-    for (const d of REGION_UNITS[r]) out.push({ def: d, locked: d.tier > lvl ? `Requires ${REGIONS[r].name} allegiance ${d.tier}` : null });
+    for (const d of REGION_UNITS[r]) {
+      const locked = d.tier > allegianceCap(p) ? 'Final unit requires a single-region army' : d.tier > lvl ? `Requires ${REGIONS[r].name} allegiance ${d.tier}` : null;
+      out.push({ def: d, locked });
+    }
   }
   const maxLvl = maxAllegiance(p);
   for (const d of REGION_UNITS.neutral) out.push({ def: d, locked: d.tier > maxLvl ? `Requires any allegiance ${d.tier}` : null });
@@ -188,15 +196,32 @@ export function ultReady(unit: Unit): boolean {
   return !!getDef(unit.defId).ult && (unit.ultCd ?? 0) <= 0;
 }
 
-/** Enemies a champion's targeted ultimate can hit from a tile ([] for self-centred ultimates). */
-export function ultTargets(state: GameState, unit: Unit, from: Point): Unit[] {
-  const u = getDef(unit.defId).ult;
-  if (!u || !ultReady(unit) || u.kind === 'quake' || u.kind === 'mend') return [];
+/** Ultimates cast on the champion itself rather than at a chosen enemy. */
+export function ultSelfCast(u: { kind: string }): boolean {
+  return u.kind === 'quake' || u.kind === 'mend' || u.kind === 'volley';
+}
+
+const inLine = (from: Point, t: Point) => {
+  const dx = t.x - from.x;
+  const dy = t.y - from.y;
+  return dx === 0 || dy === 0 || Math.abs(dx) === Math.abs(dy);
+};
+
+/** Enemies within an ultimate's reach that the caster's team can see. */
+function reachableEnemies(state: GameState, unit: Unit, from: Point, range: number): Unit[] {
   const team = state.players[unit.owner].team;
   const vis = state.fog ? visibleTiles(state, team) : undefined;
   return state.units.filter(
-    (t) => isEnemy(state, unit.owner, t.owner) && dist(from, t) >= 1 && dist(from, t) <= u.range && (!vis || canSee(state, team, t, vis, { at: from, r: visionRadius(state, unit, from) })),
+    (t) => isEnemy(state, unit.owner, t.owner) && dist(from, t) >= 1 && dist(from, t) <= range && (!vis || canSee(state, team, t, vis, { at: from, r: visionRadius(state, unit, from) })),
   );
+}
+
+/** Enemies a champion's targeted ultimate can hit from a tile ([] for self-cast ultimates). */
+export function ultTargets(state: GameState, unit: Unit, from: Point): Unit[] {
+  const u = getDef(unit.defId).ult;
+  if (!u || !ultReady(unit) || ultSelfCast(u)) return [];
+  const out = reachableEnemies(state, unit, from, u.range);
+  return u.kind === 'line' ? out.filter((t) => inLine(from, t)) : out;
 }
 
 /** Tiles affected by an ultimate cast from `from` (at `target` for targeted kinds). */
@@ -204,9 +229,28 @@ export function ultArea(state: GameState, unit: Unit, from: Point, target?: Poin
   const u = getDef(unit.defId).ult;
   if (!u) return [];
   if (u.kind === 'strike' || u.kind === 'execute') return target ? [target] : [];
+  if (u.kind === 'line') {
+    if (!target) return [];
+    const sx = Math.sign(target.x - from.x);
+    const sy = Math.sign(target.y - from.y);
+    const out: Point[] = [];
+    for (let k = 1; k <= u.range; k++) {
+      const x = from.x + sx * k;
+      const y = from.y + sy * k;
+      if (!inBounds(state, x, y) || dist(from, { x, y }) > u.range) break;
+      out.push({ x, y });
+    }
+    return out;
+  }
+  if (u.kind === 'volley') {
+    return reachableEnemies(state, unit, from, u.range)
+      .sort((a, b) => dist(from, a) - dist(from, b) || a.hp - b.hp)
+      .slice(0, u.hits ?? 3)
+      .map((t) => ({ x: t.x, y: t.y }));
+  }
   const center = u.kind === 'blast' ? target : from;
   if (!center) return [];
-  const r = u.kind === 'blast' ? 1 : u.range;
+  const r = u.kind === 'blast' ? u.radius ?? 1 : u.range;
   const out: Point[] = [];
   for (let dy = -r; dy <= r; dy++)
     for (let dx = -r; dx <= r; dx++) {
@@ -217,14 +261,17 @@ export function ultArea(state: GameState, unit: Unit, from: Point, target?: Poin
   return out;
 }
 
-/** Whether a self-centred ultimate would do anything from this tile. */
+/** Whether a self-cast ultimate would do anything from this tile. */
 export function ultUsefulHere(state: GameState, unit: Unit, from: Point): boolean {
   const u = getDef(unit.defId).ult;
   if (!u || !ultReady(unit)) return false;
   const area = ultArea(state, unit, from);
   const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
-  if (u.kind === 'quake') return state.units.some((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
-  if (u.kind === 'mend') return state.units.some((t) => !isEnemy(state, unit.owner, t.owner) && (t.id === unit.id ? unit.hp < MAX_HP : inArea(t) && t.hp < MAX_HP));
+  if (u.kind === 'quake' || u.kind === 'volley') return state.units.some((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
+  if (u.kind === 'mend') {
+    const hurt = state.units.some((t) => !isEnemy(state, unit.owner, t.owner) && (t.id === unit.id ? unit.hp < MAX_HP : inArea(t) && t.hp < MAX_HP));
+    return hurt || (!!u.pulse && state.units.some((t) => isEnemy(state, unit.owner, t.owner) && inArea(t)));
+  }
   return false;
 }
 

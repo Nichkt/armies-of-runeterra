@@ -13,8 +13,8 @@ function duel(): GameState {
   return createGame({
     mapId: 'fields-of-valor',
     players: [
-      { name: 'Garen', kind: 'human', regions: ['demacia', 'freljord', 'ionia'] },
-      { name: 'Darius', kind: 'human', regions: ['noxus', 'zaun', 'shadow'] },
+      { name: 'Garen', kind: 'human', regions: ['demacia', 'freljord'] },
+      { name: 'Darius', kind: 'human', regions: ['noxus', 'zaun'] },
     ],
     seed: 42,
   });
@@ -278,15 +278,15 @@ describe('champions and ultimates', () => {
     expect(s.players[1].champion).toBe('noxus-darius');
   });
 
-  it('executes with Demacian Justice, records first blood and goes on cooldown', () => {
+  it('executes with Demacian Justice, goes on cooldown, and resets it on a kill', () => {
     const s = duel();
     clearArea(s);
     const g = place(s, 0, GAREN, 2, 2);
     const foe = place(s, 1, 'noxus-legionnaire', 3, 2);
-    foe.hp = 6;
+    foe.hp = 8;
     const res = applyCommand(s, { type: 'unit', unitId: g.id, dest: { x: 2, y: 2 }, action: { kind: 'ult', target: foe.id } });
     expect(res.ok).toBe(true);
-    expect(foe.hp).toBe(1); // 3 + floor(4 / 2)
+    expect(foe.hp).toBe(3); // 4 + floor(2 / 2)
     expect(g.ultCd).toBe(3);
     expect(s.firstBlood).toBeFalsy();
     applyCommand(s, { type: 'endTurn' });
@@ -296,6 +296,64 @@ describe('champions and ultimates', () => {
     const kill = applyCommand(s, { type: 'unit', unitId: g.id, dest: { x: 2, y: 2 }, action: { kind: 'ult', target: foe.id } });
     expect(kill.events.some((e) => e.type === 'death' && e.firstBlood)).toBe(true);
     expect(s.firstBlood).toBe(true);
+    expect(g.ultCd).toBe(0);
+  });
+
+  it('stuns: the victim cannot counter-attack and loses its next turn', () => {
+    const s = duel();
+    clearArea(s);
+    const a = place(s, 0, 'freljord-ashe', 1, 1);
+    const foe = place(s, 1, 'noxus-legionnaire', 6, 1);
+    expect(applyCommand(s, { type: 'unit', unitId: a.id, dest: { x: 1, y: 1 }, action: { kind: 'ult', target: foe.id } }).ok).toBe(true);
+    expect(foe.hp).toBe(5);
+    expect(foe.stunned).toBe(true);
+    const res = applyCommand(s, { type: 'endTurn' });
+    expect(res.events.some((e) => e.type === 'status' && e.status === 'skip' && e.unitId === foe.id)).toBe(true);
+    expect(foe.stunned).toBeFalsy();
+    expect(foe.acted).toBe(true);
+    expect(applyCommand(s, { type: 'unit', unitId: foe.id, dest: { x: 5, y: 1 }, action: { kind: 'wait' } }).ok).toBe(false);
+  });
+
+  it('shields the caster against the next hits until their next turn', () => {
+    const s = duel();
+    clearArea(s);
+    s.structures = [{ x: 9, y: 9, kind: 'nexus', owner: 0 }, { x: 12, y: 12, kind: 'nexus', owner: 1 }];
+    const k = place(s, 0, 'icathia-kaisa', 1, 1);
+    const foe = place(s, 1, 'noxus-legionnaire', 4, 1);
+    expect(applyCommand(s, { type: 'unit', unitId: k.id, dest: { x: 1, y: 1 }, action: { kind: 'ult', target: foe.id } }).ok).toBe(true);
+    expect(k.shield).toBe(4);
+    applyCommand(s, { type: 'endTurn' });
+    expect(applyCommand(s, { type: 'unit', unitId: foe.id, dest: { x: 2, y: 1 }, action: { kind: 'attack', target: k.id } }).ok).toBe(true);
+    // The shield soaked the whole hit.
+    expect(k.hp).toBe(10);
+    expect(k.shield).toBeLessThan(4);
+    applyCommand(s, { type: 'endTurn' });
+    expect(k.shield).toBeUndefined();
+  });
+
+  it('fires Final Spark only in a straight line and hits everything along it', () => {
+    const s = duel();
+    clearArea(s);
+    const lux = place(s, 0, 'demacia-lux', 1, 1);
+    const a = place(s, 1, 'noxus-legionnaire', 3, 1);
+    const b = place(s, 1, 'noxus-legionnaire', 6, 1);
+    const off = place(s, 1, 'noxus-legionnaire', 3, 2);
+    expect(applyCommand(s, { type: 'unit', unitId: lux.id, dest: { x: 1, y: 1 }, action: { kind: 'ult', target: off.id } }).ok).toBe(false);
+    expect(applyCommand(s, { type: 'unit', unitId: lux.id, dest: { x: 1, y: 1 }, action: { kind: 'ult', target: a.id } }).ok).toBe(true);
+    expect([a.hp, b.hp, off.hp]).toEqual([5, 5, 10]);
+  });
+
+  it('volleys at the nearest enemies and drains health', () => {
+    const s = duel();
+    clearArea(s);
+    const ahri = place(s, 0, 'ionia-ahri', 5, 5);
+    ahri.hp = 4;
+    const near = [place(s, 1, 'noxus-legionnaire', 6, 5), place(s, 1, 'noxus-legionnaire', 5, 7), place(s, 1, 'noxus-legionnaire', 3, 5)];
+    const far = place(s, 1, 'noxus-legionnaire', 5, 1);
+    expect(applyCommand(s, { type: 'unit', unitId: ahri.id, dest: { x: 5, y: 5 }, action: { kind: 'ult' } }).ok).toBe(true);
+    expect(near.map((u) => u.hp)).toEqual([7, 7, 7]);
+    expect(far.hp).toBe(10);
+    expect(ahri.hp).toBe(10);
   });
 
   it('rejects ultimates on cooldown or out of range', () => {
@@ -312,7 +370,7 @@ describe('champions and ultimates', () => {
   it('hits every adjacent enemy with a quake ultimate', () => {
     const s = duel();
     clearArea(s);
-    const j = place(s, 0, 'demacia-jarvan-iv', 5, 5);
+    const j = place(s, 0, 'noxus-katarina', 5, 5);
     const a = place(s, 1, 'noxus-legionnaire', 5, 6);
     const b = place(s, 1, 'noxus-legionnaire', 4, 5);
     const c = place(s, 1, 'noxus-legionnaire', 8, 8);
@@ -328,6 +386,18 @@ describe('champions and ultimates', () => {
     const opt = summonOptions(s, 0).find((o) => o.def.id === GAREN);
     expect(opt && !opt.locked).toBe(true);
     expect(summonOptions(s, 0).some((o) => o.def.id === 'demacia-lux')).toBe(false);
+  });
+
+  it('caps mastery at 10 for two-region armies and 11 for a single region', () => {
+    const two = duel();
+    const p = two.players[0];
+    p.allegiance.demacia = 1000;
+    expect(allegianceLevel(p, 'demacia')).toBe(10);
+    expect(summonOptions(two, 0).find((o) => o.def.region === 'demacia' && o.def.tier === 11)?.locked).toMatch(/single-region/);
+    const one = createGame({ mapId: 'fields-of-valor', seed: 1, players: [{ name: 'A', kind: 'human', regions: ['demacia'] }, { name: 'B', kind: 'human', regions: ['noxus'] }] });
+    one.players[0].allegiance.demacia = 1000;
+    expect(allegianceLevel(one.players[0], 'demacia')).toBe(11);
+    expect(summonOptions(one, 0).find((o) => o.def.region === 'demacia' && o.def.tier === 11)?.locked).toBeNull();
   });
 
   it('migrates old Warlord saves to champions', () => {

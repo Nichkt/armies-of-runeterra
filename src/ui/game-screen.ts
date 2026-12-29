@@ -3,7 +3,7 @@ import { previewAttack, coverStars } from '../core/combat';
 import { applyCommand, deserialize, serialize } from '../core/game';
 import { reachable, pathTo } from '../core/pathfinding';
 import {
-  allegianceLevel,
+  allegianceCap, allegianceLevel,
   ALLEGIANCE_PER_LEVEL,
   attackTargets,
   buyBlocker,
@@ -21,6 +21,7 @@ import {
   summonOptions,
   summonTiles,
   affordableSummons,
+  ultSelfCast,
   terrainAt,
   unitAt,
   ultArea,
@@ -271,18 +272,19 @@ export class GameScreen {
     for (const r of p.regions) {
       const lvl = allegianceLevel(p, r);
       const pts = p.allegiance[r] ?? 0;
-      const frac = lvl >= 11 ? 1 : (pts % ALLEGIANCE_PER_LEVEL) / ALLEGIANCE_PER_LEVEL;
+      const frac = lvl >= allegianceCap(p) ? 1 : (pts % ALLEGIANCE_PER_LEVEL) / ALLEGIANCE_PER_LEVEL;
       const reg = REGIONS[r];
       this.els.allegiance.append(
         h(
           'div',
           { class: 'alg', title: `${reg.name}: units up to tier ${lvl} unlocked. Summon a tier-${lvl} unit to raise it.` },
           h('span', { class: 'alg-name', style: `color:${reg.primary}` }, `${reg.glyph} ${reg.name}`),
-          h('span', { class: 'alg-bar' }, h('span', { style: `width:${Math.round(((lvl - 2 + frac) / 9) * 100)}%;background:${reg.primary}` })),
+          h('span', { class: 'alg-bar' }, h('span', { style: `width:${Math.round(((lvl - 2 + frac) / (allegianceCap(p) - 2)) * 100)}%;background:${reg.primary}` })),
           h('span', { class: 'alg-lvl' }, String(lvl)),
         ),
       );
     }
+    if (p.regions.length > 1) this.els.allegiance.append(h('div', { class: 'alg-note' }, 'Two-region army: mastery stops at 10. Pick a single region to reach the tier-11 finale.'));
 
     clear(this.els.players);
     this.els.players.append(h('h3', {}, 'Summoners'));
@@ -416,6 +418,8 @@ export class GameScreen {
         h('span', { title: 'Range', class: boosted(st.maxRange, def.maxRange) }, `◎ ${range}`),
         h('span', { title: 'Cover here' }, `★ ${coverStars(s, unit)}`),
       ),
+      unit.stunned ? h('div', { class: 'status stun' }, '\u2737 Stunned: loses its next turn and cannot counter-attack') : null,
+      unit.shield ? h('div', { class: 'status shield' }, `\u26e8 Shield: absorbs ${unit.shield} damage until its next turn`) : null,
       unit.poison ? h('div', { class: 'status poison' }, `\u2620 Poisoned: 1 damage per turn for ${unit.poison} more turn${unit.poison === 1 ? '' : 's'}`) : null,
       st.regen ? h('div', { class: 'status regen' }, `\u271A Regenerates ${st.regen} HP each turn`) : null,
       st.thorns ? h('div', { class: 'status' }, `Thorns: reflects ${st.thorns} to melee attackers`) : null,
@@ -690,7 +694,7 @@ export class GameScreen {
     const def = getDef(unit.defId);
     if (!def.ult || !ultReady(unit)) return null;
     const ghost = { ...unit, x: dest.x, y: dest.y };
-    if (def.ult.kind === 'quake' || def.ult.kind === 'mend') return ultUsefulHere(this.state, ghost, dest) ? 'cast' : null;
+    if (ultSelfCast(def.ult)) return ultUsefulHere(this.state, ghost, dest) ? 'cast' : null;
     return ultTargets(this.state, ghost, dest).length ? 'target' : null;
   }
 
@@ -1009,6 +1013,10 @@ export class GameScreen {
       case 'poison':
         audio.play('poison');
         break;
+      case 'status':
+        if (e.status === 'stun') audio.play('stun');
+        else if (e.status === 'shield' || e.status === 'block') audio.play('shield');
+        break;
       case 'demolish':
         audio.play('demolish');
         break;
@@ -1022,6 +1030,7 @@ export class GameScreen {
       }
       case 'ult': {
         audio.play('ult');
+        setTimeout(() => audio.play('ultImpact'), 650 / Math.max(1, this.renderer.speed || 1));
         const u = s.units.find((x) => x.id === e.unitId);
         if (u) this.ultSplash(u, e.name);
         break;
@@ -1039,11 +1048,12 @@ export class GameScreen {
     const card = h(
       'div',
       { class: 'ult-card', style: `--c:${owner.color};--r:${reg.primary}` },
-      h('img', { src: unitIcon(def, owner.color, 160), width: 160, height: 160, alt: '' }),
-      h('div', { class: 'ult-text' }, h('div', { class: 'ult-champ' }, def.name), h('div', { class: 'ult-name' }, ultName)),
+      h('div', { class: 'ult-rays' }),
+      h('img', { src: unitIcon(def, owner.color, 220), width: 220, height: 220, alt: '' }),
+      h('div', { class: 'ult-text' }, h('div', { class: 'ult-champ' }, `${def.name} \u00b7 ${def.title ?? ''}`), h('div', { class: 'ult-name' }, ultName)),
     );
     this.splashEl.append(card);
-    setTimeout(() => card.remove(), 1400 / Math.max(1, this.renderer.speed));
+    setTimeout(() => card.remove(), 1900 / Math.max(1, this.renderer.speed));
   }
 
   // ------------------------------------------------------------------ minimap
@@ -1397,7 +1407,7 @@ export class GameScreen {
         const affordable = p.mana >= d.cost;
         const tiles = summonTiles(s, p.id, d).length;
         const disabled = !!o.locked || !affordable || tiles === 0;
-        const raises = region !== 'neutral' && d.tier === lvl && lvl! < 11;
+        const raises = region !== 'neutral' && d.tier === lvl && lvl! < allegianceCap(p);
         grid.append(
           h(
             'button',

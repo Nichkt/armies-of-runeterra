@@ -15,6 +15,9 @@ export type Sfx =
   | 'capture'
   | 'summon'
   | 'ult'
+  | 'ultImpact'
+  | 'stun'
+  | 'shield'
   | 'turret'
   | 'rank'
   | 'gold'
@@ -132,9 +135,25 @@ const RECIPES: Record<Sfx, () => void> = {
     noise(0.4, 3000, 3, 0.12, 'bandpass', 0, 8000);
   },
   ult: () => {
-    tone('sawtooth', 110, 440, 0.5, 0.25);
-    tone('sine', 220, 880, 0.6, 0.3, 0.05);
-    noise(0.6, 1000, 0.8, 0.3, 'lowpass', 0.1, 4000);
+    tone('sawtooth', 70, 440, 0.7, 0.28);
+    tone('sine', 140, 880, 0.8, 0.3, 0.05);
+    tone('triangle', 55, 55, 0.9, 0.35);
+    noise(0.9, 400, 0.8, 0.35, 'lowpass', 0.1, 5000);
+  },
+  ultImpact: () => {
+    noise(1.1, 900, 0.6, 0.9, 'lowpass', 0, 40);
+    tone('sine', 70, 25, 0.9, 0.7);
+    tone('sawtooth', 180, 40, 0.5, 0.2, 0.02);
+    noise(0.5, 4000, 1, 0.3, 'highpass', 0.05);
+  },
+  stun: () => {
+    [1568, 1976, 2349].forEach((f, i) => tone('sine', f, f * 0.98, 0.18, 0.1, i * 0.07));
+    tone('triangle', 300, 120, 0.25, 0.2);
+  },
+  shield: () => {
+    tone('sine', 400, 900, 0.4, 0.2);
+    tone('triangle', 800, 1600, 0.3, 0.1, 0.06);
+    noise(0.3, 6000, 2, 0.08, 'bandpass');
   },
   turret: () => {
     tone('square', 1400, 300, 0.25, 0.15);

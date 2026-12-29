@@ -161,8 +161,8 @@ test('campaign briefing starts the first mission', async ({ page }) => {
 
 test('codex lists every unit of a region', async ({ page }) => {
   await page.getByTestId('codex').click();
-  // 3 champions + 11 units per region.
-  await expect(page.locator('.codex-unit')).toHaveCount(14);
+  // 2 champions + 11 units per region.
+  await expect(page.locator('.codex-unit')).toHaveCount(13);
   await page.getByRole('button', { name: /The Jungle/ }).click();
   await expect(page.locator('.codex-unit')).toHaveCount(8);
 });

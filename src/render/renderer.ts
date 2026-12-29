@@ -5,8 +5,11 @@ import { getDef } from '../data/units';
 import { captureFx, dayTint, dissolveFx, dustFx, REGION_FX, summonFx, Weather } from './ambience';
 import { attackLook, bodyHeight, fxScale, IMPACT_MS, IMPACT_SHAKE, impactFor, impactFx, isMelee, projectileFx, travelTime, type AttackStyle, type Fx } from './attack-fx';
 import { Board, TH, TW } from './iso';
+import { chargeFx, drawStatus, shieldBurstFx, shockwaveFx, stunBurstFx, ultColor, ultShotFx } from './ult-fx';
 import { ANCHOR_X, ANCHOR_Y, SPRITE_H, SPRITE_W, spriteVariant, unitSprite } from './sprites';
 import { buildBoard, drawStructure, starfield, structureCoreY } from './terrain';
+
+type P2 = { x: number; y: number };
 
 /** Width of one isometric tile in world px. */
 export const TILE = TW;
@@ -28,6 +31,8 @@ interface VisualUnit {
   flashColor: 'white' | 'red';
   rank: number;
   poisoned: boolean;
+  stunned: boolean;
+  shield: number;
   /** Walk cycle phase while moving (steps taken), or -1 at rest. */
   walk: number;
   /** Death animations: lean (radians) and how far it has sunk into the ground. */
@@ -113,7 +118,8 @@ export class Renderer {
   private fx: Fx[] = [];
   private shake = 0;
   private fxSeed = 0;
-  private ultFx: { tiles: Point[]; start: number; dur: number } | null = null;
+  private ultFx: { tiles: Point[]; start: number; dur: number; color: string } | null = null;
+  private screenFlash: { start: number; dur: number; color: string } | null = null;
   private raf = 0;
   private dpr = 1;
   camX = 0;
@@ -336,6 +342,8 @@ export class Renderer {
       flashColor: 'white',
       rank: rankOf(u),
       poisoned: !!u.poison,
+      stunned: !!u.stunned,
+      shield: u.shield ?? 0,
       walk: -1,
       rot: 0,
       sink: 0,
@@ -469,6 +477,7 @@ export class Renderer {
       case 'poison':
       case 'undying':
       case 'rankUp':
+      case 'status':
         return !this.tileVisible(e);
       case 'death':
         return !this.tileVisible(e);
@@ -694,16 +703,82 @@ export class Renderer {
         return;
       }
       case 'ult': {
-        this.autoFocus(e);
-        this.float(e.x, e.y, e.name.toUpperCase() + '!', '#ffd76a');
-        const dur = this.ms(650);
-        this.ultFx = { tiles: e.area, start: performance.now(), dur };
-        await sleep(dur);
+        await this.playUlt(e);
+        return;
+      }
+      case 'status': {
+        const v = this.units.get(e.unitId);
+        const c = this.board.center(e.x, e.y);
+        if (e.status === 'stun') {
+          if (v) v.stunned = true;
+          this.float(e.x, e.y, 'STUNNED!', '#ffe36a', 16);
+          this.spawnFx(stunBurstFx(c, ++this.fxSeed), this.ms(600));
+        } else if (e.status === 'skip') {
+          if (v) v.stunned = false;
+          this.float(e.x, e.y, 'Stunned: turn lost', '#ffe36a', 14);
+        } else if (e.status === 'shield') {
+          if (v) v.shield = Math.max(v.shield, e.amount ?? 0);
+          this.float(e.x, e.y, `+${e.amount} SHIELD`, '#a8e4ff', 15);
+          this.spawnFx(shieldBurstFx(c), this.ms(550));
+        } else {
+          if (v) v.shield = Math.max(0, v.shield - (e.amount ?? 0));
+          this.float(e.x, e.y, `Blocked ${e.amount}`, '#a8e4ff', 14);
+          this.spawnFx(shieldBurstFx(c), this.ms(400));
+        }
+        await sleep(this.ms(e.status === 'skip' ? 260 : 160));
         return;
       }
       default:
         return;
     }
+  }
+
+  /** Champion ultimate: charge-up, the shot, then a screen-shaking impact over the whole area. */
+  private async playUlt(e: Extract<GameEvent, { type: 'ult' }>): Promise<void> {
+    const v = this.units.get(e.unitId);
+    const def = v ? getDef(v.defId) : null;
+    const color = def ? ultColor(def) : '#ffd76a';
+    const u = def?.ult;
+    this.autoFocus(e);
+    const cc = this.board.center(e.x, e.y);
+    const body = def ? bodyHeight(def) : 30;
+    const from = { x: cc.x, y: cc.y - body * 0.7 };
+    this.float(e.x, e.y, e.name.toUpperCase() + '!', color, 24);
+    const charge = this.ms(480);
+    this.spawnFx(chargeFx(cc, color, ++this.fxSeed), charge * 1.4);
+    if (v) {
+      v.flashColor = 'white';
+      void this.tween(charge, (t) => (v.flash = Math.sin(t * Math.PI) * 0.8));
+    }
+    await sleep(charge);
+    const centre = (p: Point) => this.board.center(p.x, p.y);
+    const avg = (pts: Point[]) => {
+      const cs = pts.map(centre);
+      return { x: cs.reduce((s, p) => s + p.x, 0) / cs.length, y: cs.reduce((s, p) => s + p.y, 0) / cs.length };
+    };
+    const selfCast = !u || u.kind === 'quake' || u.kind === 'mend';
+    if (!selfCast && e.area.length) {
+      const shots: P2[] = u!.kind === 'volley' ? e.area.map(centre) : [u!.kind === 'line' ? centre(e.area[e.area.length - 1]) : e.target ? centre(e.target) : avg(e.area)];
+      const beam = u!.kind === 'line';
+      let longest = 0;
+      for (const s of shots) {
+        const to = { x: s.x, y: s.y - 18 };
+        const d = Math.hypot(to.x - from.x, to.y - from.y);
+        const dur = this.ms(beam ? 520 : Math.max(220, d / 1.1));
+        longest = Math.max(longest, dur);
+        this.spawnFx(ultShotFx(from, to, color, beam, ++this.fxSeed), beam ? dur * 1.5 : dur);
+      }
+      await sleep(beam ? longest * 0.5 : longest);
+    }
+    const impactAt = selfCast || !e.area.length ? cc : u!.kind === 'volley' ? null : u!.kind === 'line' ? avg(e.area) : e.target ? centre(e.target) : avg(e.area);
+    const span = e.area.length ? Math.max(...e.area.map((p) => Math.hypot(centre(p).x - (impactAt ?? cc).x, centre(p).y - (impactAt ?? cc).y))) : 0;
+    if (impactAt) this.spawnFx(shockwaveFx(impactAt, color, Math.max(60, span + 40), ++this.fxSeed), this.ms(1000));
+    else for (const p of e.area) this.spawnFx(shockwaveFx(centre(p), color, 50, ++this.fxSeed), this.ms(800));
+    const dur = this.ms(1100);
+    this.ultFx = { tiles: e.area, start: performance.now(), dur, color };
+    this.screenFlash = { start: performance.now(), dur: this.ms(420), color };
+    this.shake = Math.max(this.shake, u?.kind === 'mend' && !u.pulse ? 4 : 13);
+    await sleep(this.ms(380));
   }
 
   private spawnFx(draw: Fx['draw'], dur: number): void {
@@ -911,12 +986,14 @@ export class Renderer {
       const age = (now - this.ultFx.start) / this.ultFx.dur;
       if (age >= 1) this.ultFx = null;
       else {
-        const a = Math.sin(age * Math.PI);
+        const a = Math.sin(Math.min(1, age * 2.2) * Math.PI * 0.5) * (1 - age);
+        const n = parseInt(this.ultFx.color.slice(1), 16);
+        const rgb = `${(n >> 16) & 255},${(n >> 8) & 255},${n & 255}`;
         for (const p of this.ultFx.tiles) {
           board.tilePath(ctx, p.x, p.y, 0);
-          ctx.fillStyle = `rgba(255,215,120,${0.55 * a})`;
+          ctx.fillStyle = `rgba(${rgb},${0.6 * a})`;
           ctx.fill();
-          ctx.strokeStyle = `rgba(255,255,220,${a})`;
+          ctx.strokeStyle = `rgba(255,255,255,${a})`;
           ctx.lineWidth = 2.5;
           ctx.stroke();
         }
@@ -1076,6 +1153,19 @@ export class Renderer {
       }
     }
     if (this.showWeather) this.weather.draw(ctx, this.viewW, this.viewH, now);
+    if (this.screenFlash) {
+      const f = this.screenFlash;
+      const age = (now - f.start) / f.dur;
+      if (age >= 1) this.screenFlash = null;
+      else {
+        const g = ctx.createRadialGradient(this.viewW / 2, this.viewH / 2, 0, this.viewW / 2, this.viewH / 2, Math.max(this.viewW, this.viewH) * 0.7);
+        const al = (1 - age) * (1 - age);
+        g.addColorStop(0, `rgba(255,255,255,${0.55 * al})`);
+        g.addColorStop(1, f.color + Math.round(al * 110).toString(16).padStart(2, '0'));
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, this.viewW, this.viewH);
+      }
+    }
   }
 
   private drawUnit(v: VisualUnit, t: number, cx: number, cy: number): void {
@@ -1165,6 +1255,7 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
     }
+    if ((v.stunned || v.shield > 0) && v.alpha > 0.5) drawStatus(ctx, { x: c.x + v.ox, y: c.y + v.oy }, bodyHeight(def), t, v.stunned, v.shield);
     const hp = Math.round(v.hp);
     if (hp < 10) {
       const bx = c.x + 15;

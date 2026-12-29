@@ -34,7 +34,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'captureAll', structure: 'village' },
       turnLimit: 35,
       players: [
-        { name: YOU, kind: 'human', regions: ['bandle', 'ionia', 'demacia'] },
+        { name: YOU, kind: 'human', regions: ['bandle', 'ionia'] },
         { name: 'Noxian Scouts', kind: 'ai', aiLevel: 'easy', regions: ['noxus'] },
       ],
     },
@@ -55,7 +55,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'defeatBoss' },
       turnLimit: 35,
       players: [
-        { name: YOU, kind: 'human', regions: ['bilgewater', 'bandle', 'freljord'] },
+        { name: YOU, kind: 'human', regions: ['bilgewater', 'bandle'] },
         { name: 'Corsair Crew', kind: 'ai', aiLevel: 'normal', regions: ['bilgewater', 'zaun'] },
       ],
       startWithNexus: [1],
@@ -78,7 +78,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'survive', rounds: 14 },
       turnLimit: 20,
       players: [
-        { name: YOU, kind: 'human', regions: ['demacia', 'freljord', 'piltover'] },
+        { name: YOU, kind: 'human', regions: ['demacia', 'freljord'] },
         { name: 'Trifarian Legion', kind: 'ai', aiLevel: 'normal', regions: ['noxus'], team: 1, mana: 120 },
         { name: 'Dauntless Vanguard', kind: 'ai', aiLevel: 'normal', regions: ['demacia'], team: 0 },
         { name: 'Black Rose', kind: 'ai', aiLevel: 'normal', regions: ['noxus', 'shadow'], team: 1, mana: 80 },
@@ -101,7 +101,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'standard' },
       vpTarget: 3000,
       players: [
-        { name: YOU, kind: 'human', regions: ['freljord', 'demacia', 'bilgewater'] },
+        { name: YOU, kind: 'human', regions: ['freljord', 'demacia'] },
         { name: "Winter's Claw", kind: 'ai', aiLevel: 'normal', regions: ['freljord', 'noxus'] },
         { name: 'Frostguard', kind: 'ai', aiLevel: 'normal', regions: ['freljord', 'shadow'] },
       ],
@@ -122,7 +122,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'defeatBoss' },
       turnLimit: 35,
       players: [
-        { name: YOU, kind: 'human', regions: ['icathia', 'shurima', 'bandle'] },
+        { name: YOU, kind: 'human', regions: ['icathia', 'shurima'] },
         { name: 'The Swarm', kind: 'ai', aiLevel: 'normal', regions: ['icathia'], team: 1, mana: 80 },
         { name: 'Shuriman Remnant', kind: 'ai', aiLevel: 'easy', regions: ['shurima'], team: 0 },
       ],
@@ -145,7 +145,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'captureAll', structure: 'hexgate' },
       turnLimit: 35,
       players: [
-        { name: YOU, kind: 'human', regions: ['ionia', 'bandle', 'shurima'] },
+        { name: YOU, kind: 'human', regions: ['ionia', 'bandle'] },
         { name: 'Noxian Warband', kind: 'ai', aiLevel: 'normal', regions: ['noxus', 'zaun'], mana: 100 },
       ],
       startWithNexus: [1],
@@ -166,7 +166,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'defeatBoss' },
       turnLimit: 35,
       players: [
-        { name: YOU, kind: 'human', regions: ['noxus', 'zaun', 'shadow'] },
+        { name: YOU, kind: 'human', regions: ['noxus', 'zaun'] },
         { name: 'Demacian Guard', kind: 'ai', aiLevel: 'normal', regions: ['demacia', 'piltover'], mana: 80 },
       ],
       startWithNexus: [1],
@@ -188,7 +188,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'captureAll', structure: 'nexus' },
       turnLimit: 45,
       players: [
-        { name: YOU, kind: 'human', regions: ['piltover', 'demacia', 'ionia'] },
+        { name: YOU, kind: 'human', regions: ['piltover', 'demacia'] },
         { name: 'Chem-Baron Silco', kind: 'ai', aiLevel: 'normal', regions: ['zaun'] },
         { name: 'Sump Syndicate', kind: 'ai', aiLevel: 'normal', regions: ['zaun', 'bilgewater'] },
       ],
@@ -209,7 +209,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'survive', rounds: 12 },
       turnLimit: 20,
       players: [
-        { name: YOU, kind: 'human', regions: ['shadow', 'bilgewater', 'freljord'] },
+        { name: YOU, kind: 'human', regions: ['shadow', 'bilgewater'] },
         { name: 'The Ruined King', kind: 'ai', aiLevel: 'hard', regions: ['shadow'], team: 1, mana: 120 },
         { name: 'Mist Wraiths', kind: 'ai', aiLevel: 'normal', regions: ['shadow'], team: 1, mana: 60 },
         { name: 'Harrowed Fleet', kind: 'ai', aiLevel: 'normal', regions: ['shadow', 'bilgewater'], team: 1, mana: 60 },
@@ -231,7 +231,7 @@ export const MISSIONS: Mission[] = [
       mapId: 'sun-disc-ruins',
       objective: { kind: 'standard' },
       players: [
-        { name: YOU, kind: 'human', regions: ['shurima', 'ionia', 'piltover'] },
+        { name: YOU, kind: 'human', regions: ['shurima', 'ionia'] },
         { name: 'Ascended Host', kind: 'ai', aiLevel: 'hard', regions: ['shurima', 'freljord'] },
         { name: 'Icathian Swarm', kind: 'ai', aiLevel: 'normal', regions: ['icathia', 'shadow'] },
         { name: 'Noxian Expedition', kind: 'ai', aiLevel: 'normal', regions: ['noxus', 'bilgewater'] },
@@ -254,7 +254,7 @@ export const MISSIONS: Mission[] = [
       objective: { kind: 'defeatBoss' },
       turnLimit: 40,
       players: [
-        { name: YOU, kind: 'human', regions: ['zaun', 'piltover', 'demacia'], mana: 120 },
+        { name: YOU, kind: 'human', regions: ['zaun', 'piltover'], mana: 120 },
         { name: 'The Void', kind: 'ai', aiLevel: 'hard', regions: ['icathia'], team: 1, mana: 200 },
         { name: 'Noxian Allies', kind: 'ai', aiLevel: 'normal', regions: ['noxus'], team: 0 },
         { name: 'Void Brood', kind: 'ai', aiLevel: 'normal', regions: ['icathia', 'shadow'], team: 1, mana: 120 },

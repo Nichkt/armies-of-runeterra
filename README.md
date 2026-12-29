@@ -1,6 +1,6 @@
 # Armies of Runeterra
 
-A fan-made, turn-based strategy game in the style of FunOrb's *Armies of Gielinor*, re-themed with the regions of Runeterra. Each Summoner locks in a **champion** from their region, claims **Turrets**, **Inhibitors** and **Nexuses**, earns gold, and summons units from three chosen regions plus the jungle.
+A fan-made, turn-based strategy game in the style of FunOrb's *Armies of Gielinor*, re-themed with the regions of Runeterra. Each Summoner locks in a **champion** from their region, claims **Turrets**, **Inhibitors** and **Nexuses**, earns gold, and summons units from one or two chosen regions plus the jungle.
 
 *Command a nation, summon an army, march on the world.*
 
@@ -18,7 +18,7 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 
 ## Modes
 
-- **Skirmish:** 2–8 seats on any map, each set to Human (hot-seat), AI Easy, Normal or Hard, or Closed. Each seat picks 3 regions. You can also set the VP target and turn limit.
+- **Skirmish:** 2–8 seats on any map, each set to Human (hot-seat), AI Easy, Normal or Hard, or Closed. Each seat picks 1 or 2 regions. You can also set the VP target and turn limit.
 - **Campaign:** 11 linked missions, from *A Shard in the Bandlewood* to *The Last Rune*. Missions unlock in order and progress is saved in your browser.
 - **Codex:** every unit, ability and terrain type.
 - The game autosaves; use **Continue** to resume. You can also save to a manual slot from the in-game menu.
@@ -26,10 +26,10 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 ## Rules in brief
 
 - **Turn:** collect mana from your structures (halved if an enemy unit stands on one), then move and act with each unit, summon units at your Nexuses, and end your turn.
-- **Champions:** in champ select, each player picks one of three champions from their region (33 in all). Each champion has a signature kit and an **ultimate** (R) with a cooldown.
+- **Champions:** in champ select, each player picks one of the two champions from their regions (22 in all). Each champion has a signature kit and an **ultimate** (R) with a cooldown. Ultimates hit hard and look it: a charge-up, a full-screen splash, shockwaves and screen shake. Many have extra effects: **stun** (the target loses its next turn and can't counter-attack), **shield** (absorbs damage until your next turn), **drain** (heal for the damage dealt), **reset** (a kill refunds the cooldown), poison, line beams (Lux, Azir) and multi-target volleys (Ahri).
 - **Start:** every player begins with their champion and owns the closest Nexus within 6 tiles, so they can summon from turn one.
 - **Capturing:** only your champion can capture structures. If your champion falls, you can summon them again.
-- **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other.
+- **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other. A **single-region** army can reach level 11 and summon its final unit; a two-region army caps at 10.
 - **Combat:** damage depends on attack against defense, the attacker's remaining HP, and terrain cover. Defenders strike back if they're in range. Abilities include Flying, Ranged, Magic, Stealth, Undying, Spell Shield, Splash, Lifesteal, Mend, Charge and First Strike.
 - **Turrets fire:** every Turret you own fires once at the start of your turn. It hits the nearest enemy within 2 tiles that it has line of sight to, for 3 damage. Units hidden in brush or by stealth are hit only when adjacent.
 - **Items:** buy up to 3 items for your champion from the Shop (B). The champion must be at or next to a Nexus you own, or dead. Items are kept through death.

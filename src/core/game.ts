@@ -10,7 +10,7 @@ import { TURRET_DAMAGE, TURRET_RANGE, updateExplored } from './vision';
 import { pathTo } from './pathfinding';
 import {
   ALLEGIANCE_PER_LEVEL,
-  allegianceLevel,
+  allegianceCap, allegianceLevel,
   attackTargets,
   buyBlocker,
   canCaptureAt,
@@ -23,6 +23,7 @@ import {
   ultReady,
   ultTargets,
   ultUsefulHere,
+  ultSelfCast,
   incomeFor,
   log,
   MAX_HP,
@@ -240,6 +241,13 @@ export function beginTurn(state: GameState): GameEvent[] {
     if (u.owner !== p.id) continue;
     u.acted = false;
     if (u.ultCd) u.ultCd -= 1;
+    if (u.shield) delete u.shield;
+    if (u.stunned) {
+      delete u.stunned;
+      u.acted = true;
+      events.push({ type: 'status', unitId: u.id, x: u.x, y: u.y, status: 'skip' });
+      log(state, `${getDef(u.defId).name} is stunned and loses the turn.`);
+    }
     const def = getDef(u.defId);
     let heal = unitStats(state, u).regen;
     const s = structureAt(state, u.x, u.y);
@@ -333,7 +341,7 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
     if (!def.ult) return fail('This unit has no ultimate.');
     if (!ultReady(unit)) return fail(`${def.ult.name} is on cooldown.`);
     const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
-    if (def.ult.kind === 'quake' || def.ult.kind === 'mend') {
+    if (ultSelfCast(def.ult)) {
       if (!ultUsefulHere(state, ghost, cmd.dest)) return fail(`${def.ult.name} would not hit anything from there.`);
     } else if (action.target === undefined || !ultTargets(state, ghost, cmd.dest).some((t) => t.id === action.target)) {
       return fail(`${def.ult.name} cannot reach that target.`);
@@ -398,7 +406,7 @@ export function summonCommand(state: GameState, at: Point, defId: string): Comma
 export function gainAllegiance(state: GameState, playerId: number, region: PlayableRegionId, tier: number): void {
   const p = state.players[playerId];
   const level = allegianceLevel(p, region);
-  if (tier !== level || level >= 11) return;
+  if (tier !== level || level >= allegianceCap(p)) return;
   p.allegiance[region] = (p.allegiance[region] ?? 0) + ALLEGIANCE_PER_LEVEL;
   for (const other of p.regions) {
     const pen = rivalPenalty(region, other);

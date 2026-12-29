@@ -41,7 +41,7 @@ export class TitleBattle {
     const map = randomMap(Math.floor(Math.random() * 1e6), count, pick(RANDOM_THEMES));
     const players: PlayerSetup[] = [];
     for (let i = 0; i < count; i++) {
-      const regs = [regions[i * 2], regions[i * 2 + 1], regions[(i * 2 + 8) % regions.length]] as PlayableRegionId[];
+      const regs = (i % 2 ? [regions[i * 2]] : [regions[i * 2], regions[i * 2 + 1]]) as PlayableRegionId[];
       players.push({ name: REGIONS[regs[0]].name, kind: 'ai', aiLevel: 'hard', regions: regs, champion: pick(CHAMPIONS_BY_REGION[regs[0]]).id, mana: 400 });
     }
     return createGame({
@@ -54,7 +54,7 @@ export class TitleBattle {
       armies: players.map((p, i) => ({
         owner: i,
         defIds: [0, 1, 2, 3, 4].map((k) => {
-          const pool = REGION_UNITS[p.regions[k % 3]];
+          const pool = REGION_UNITS[p.regions[k % p.regions.length]];
           return pool[Math.min(pool.length - 1, 1 + Math.floor(Math.random() * 6))].id;
         }),
       })),

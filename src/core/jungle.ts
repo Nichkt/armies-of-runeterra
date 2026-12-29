@@ -112,6 +112,7 @@ export function jungleRound(state: GameState, events: GameEvent[]): void {
     }
   }
   for (const u of state.units) {
+    if (u.owner === j) delete u.stunned;
     if (u.owner !== j || u.hp >= 10) continue;
     if (state.units.some((o) => o.owner !== j && md(o, u) <= 1)) continue;
     const amount = 10 - u.hp;

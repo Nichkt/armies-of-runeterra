@@ -1,7 +1,7 @@
-import { coverStars, previewAttack, ultDamage } from '../core/combat';
+import { coverStars, previewAttack, ultDamage, ultVictims } from '../core/combat';
 import { distanceField, reachable } from '../core/pathfinding';
 import {
-  allegianceLevel,
+  allegianceCap, allegianceLevel,
   attackTargets,
   buyBlocker,
   canCaptureAt,
@@ -17,6 +17,7 @@ import {
   summonOptions,
   summonTiles,
   ultArea,
+  ultSelfCast,
   ultTargets,
   ultUsefulHere,
 } from '../core/queries';
@@ -61,14 +62,17 @@ function ultValue(state: GameState, unit: Unit, dest: Point, target?: Unit): num
   if (u.kind === 'mend') {
     for (const a of state.units) {
       if (isEnemy(state, unit.owner, a.owner) || (a.id !== unit.id && !inArea(a))) continue;
-      v += (Math.min(u.power, MAX_HP - a.hp) / MAX_HP) * unitValue(getDef(a.defId));
+      v += ((Math.min(u.power, MAX_HP - a.hp) + (u.shield ?? 0) * 0.5) / MAX_HP) * unitValue(getDef(a.defId));
     }
-    return v;
+    if (!u.pulse) return v;
   }
-  const victims = u.kind === 'strike' || u.kind === 'execute' ? (target ? [target] : []) : state.units.filter((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
-  for (const t of victims) {
+  for (const t of ultVictims(state, ghost, target, area)) {
     const dmg = Math.min(t.hp, ultDamage(state, ghost, t));
-    v += (dmg / MAX_HP) * unitValue(getDef(t.defId)) * (dmg >= t.hp ? 1.7 : 1) * (t.boss ? 2.5 : 1);
+    const kill = dmg >= t.hp;
+    v += (dmg / MAX_HP) * unitValue(getDef(t.defId)) * (kill ? 1.7 : 1) * (t.boss ? 2.5 : 1);
+    if (!kill && u.stun && !t.boss) v += 0.25 * unitValue(getDef(t.defId));
+    if (u.drain) v += (Math.min(dmg, MAX_HP - unit.hp) / MAX_HP) * unitValue(getDef(unit.defId)) * 0.5;
+    if (kill && u.reset) v += 20;
   }
   return v;
 }
@@ -198,7 +202,7 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     }
 
     if (def.ult) {
-      if (def.ult.kind === 'quake' || def.ult.kind === 'mend') {
+      if (ultSelfCast(def.ult)) {
         if (ultUsefulHere(state, ghost, dest)) consider(base + 40 + ultValue(state, unit, dest), dest, { kind: 'ult' });
       } else {
         for (const t of ultTargets(state, ghost, dest)) consider(base + 40 + ultValue(state, unit, dest, t), dest, { kind: 'ult', target: t.id });
@@ -240,7 +244,7 @@ function planSummon(state: GameState, playerId: number, level: AiLevel, fields: 
   // Progression: the highest unlocked unit of a region raises allegiance.
   const progress = p.regions
     .map((r) => options.find((o) => o.def.region === r && o.def.tier === allegianceLevel(p, r)))
-    .filter((o): o is NonNullable<typeof o> => !!o && allegianceLevel(p, o.def.region as typeof p.regions[number]) < 11)
+    .filter((o): o is NonNullable<typeof o> => !!o && allegianceLevel(p, o.def.region as typeof p.regions[number]) < allegianceCap(p))
     .sort((a, b) => a.def.cost - b.def.cost);
   const nextProgress = progress[0];
   if (nextProgress && nextProgress.def.cost <= p.mana) {

@@ -71,6 +71,7 @@ export function strikeDamage(state: GameState, attacker: Unit, target: Unit, ctx
 }
 
 export function canCounter(state: GameState, defender: Unit, attackerPos: Point, defenderPos: Point): boolean {
+  if (defender.stunned) return false;
   const d = unitStats(state, defender);
   const r = dist(attackerPos, defenderPos);
   return r >= d.minRange && r <= d.maxRange && hasLineOfSight(state, defenderPos, attackerPos, d.moveType === 'flying');
@@ -98,6 +99,13 @@ function heal(unit: Unit, amount: number, events: GameEvent[]): void {
 
 export function applyDamage(state: GameState, source: DamageSource, target: Unit, amount: number, events: GameEvent[]): void {
   const t = getDef(target.defId);
+  if (target.shield && amount > 0) {
+    const soak = Math.min(target.shield, amount);
+    target.shield -= soak;
+    amount -= soak;
+    events.push({ type: 'status', unitId: target.id, x: target.x, y: target.y, status: 'block', amount: soak });
+    if (amount <= 0) return;
+  }
   const dealt = Math.min(amount, target.hp);
   target.hp -= amount;
   events.push({ type: 'damage', unitId: target.id, amount: dealt, x: target.x, y: target.y });
@@ -171,33 +179,70 @@ function strike(state: GameState, attacker: Unit, target: Unit, moved: number, c
   }
 }
 
-/** Damage an ultimate would deal to a target before Spell Shield (no counter-attack, ignores defense and cover). */
+/** Damage an ultimate would deal to a target before Spell Shield and shields (no counter-attack, ignores defense and cover). */
 export function ultDamage(state: GameState, caster: Unit, target: Unit): number {
   const u = getDef(caster.defId).ult;
-  if (!u || u.kind === 'mend') return 0;
-  let dmg = unitStats(state, caster).ultPower + (u.kind === 'execute' ? Math.floor((MAX_HP - target.hp) / 2) : 0);
+  if (!u) return 0;
+  if (u.kind === 'mend') return u.pulse ?? 0;
+  let dmg = unitStats(state, caster).ultPower + (u.kind === 'execute' || u.reap ? Math.floor((MAX_HP - target.hp) / 2) : 0);
   if (hasAbility(state, target, 'spellShield')) dmg = Math.ceil(dmg / 2);
   return Math.max(1, dmg);
+}
+
+/** Enemies an ultimate hits given its area (and chosen target for single-target kinds). */
+export function ultVictims(state: GameState, caster: Unit, target: Unit | undefined, area: Point[]): Unit[] {
+  const u = getDef(caster.defId).ult!;
+  if (u.kind === 'strike' || u.kind === 'execute') return target ? [target] : [];
+  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  return state.units.filter((t) => isEnemy(state, t.owner, caster.owner) && inArea(t));
 }
 
 /** Cast a champion's ultimate from its current tile. The caller validates the target. */
 export function resolveUlt(state: GameState, caster: Unit, target: Unit | undefined, area: Point[]): GameEvent[] {
   const def = getDef(caster.defId);
   const u = def.ult!;
-  const events: GameEvent[] = [{ type: 'ult', unitId: caster.id, name: u.name, x: caster.x, y: caster.y, area }];
+  const events: GameEvent[] = [
+    { type: 'ult', unitId: caster.id, name: u.name, x: caster.x, y: caster.y, area, ...(target ? { target: { x: target.x, y: target.y } } : {}) },
+  ];
   log(state, `${state.players[caster.owner].name}'s ${def.name} casts ${u.name}!`);
   caster.ultCd = u.cooldown;
   const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  const shieldUp = (a: Unit) => {
+    if (!u.shield || !alive(state, a)) return;
+    a.shield = Math.max(a.shield ?? 0, u.shield);
+    events.push({ type: 'status', unitId: a.id, x: a.x, y: a.y, status: 'shield', amount: u.shield });
+  };
   if (u.kind === 'mend') {
     const power = unitStats(state, caster).ultPower;
-    for (const a of state.units.filter((t) => !isEnemy(state, t.owner, caster.owner) && (t.id === caster.id || inArea(t)))) heal(a, power, events);
-    return events;
+    for (const a of state.units.filter((t) => !isEnemy(state, t.owner, caster.owner) && (t.id === caster.id || inArea(t)))) {
+      heal(a, power, events);
+      shieldUp(a);
+    }
   }
-  const victims =
-    u.kind === 'strike' || u.kind === 'execute' ? (target ? [target] : []) : state.units.filter((t) => isEnemy(state, t.owner, caster.owner) && inArea(t));
+  const victims = u.kind === 'mend' && !u.pulse ? [] : ultVictims(state, caster, target, area);
+  let dealt = 0;
+  let kills = 0;
   for (const v of victims) {
     if (!alive(state, v)) continue;
+    const before = v.hp;
     applyDamage(state, caster, v, ultDamage(state, caster, v), events);
+    if (!alive(state, v)) {
+      kills++;
+      dealt += before;
+      continue;
+    }
+    dealt += Math.max(0, before - v.hp);
+    if (u.stun && !v.boss) {
+      v.stunned = true;
+      events.push({ type: 'status', unitId: v.id, x: v.x, y: v.y, status: 'stun' });
+    }
+    if (u.poison) v.poison = Math.max(v.poison ?? 0, u.poison);
+  }
+  if (u.drain && dealt > 0 && alive(state, caster)) heal(caster, dealt, events);
+  if (u.kind !== 'mend') shieldUp(caster);
+  if (u.reset && kills > 0) {
+    caster.ultCd = 0;
+    log(state, `${def.name}'s ${u.name} resets!`);
   }
   if (victims.length) gainXp(state, caster, 1, events);
   return events;

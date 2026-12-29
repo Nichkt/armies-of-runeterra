@@ -1339,6 +1339,14 @@ select:disabled {
   color: #9cff6a;
 }
 
+.status.stun {
+  color: #ffe36a;
+}
+
+.status.shield {
+  color: #a8e4ff;
+}
+
 .status.regen {
   color: #7affc8;
 }
@@ -1468,22 +1476,66 @@ select:disabled {
   top: 26%;
   left: 0;
   right: 0;
-  height: 150px;
+  height: 190px;
   display: flex;
   align-items: center;
   gap: 18px;
-  padding-left: 18%;
+  padding-left: 16%;
   background: linear-gradient(100deg, transparent 0%, color-mix(in srgb, var(--r) 55%, #000) 18%, color-mix(in srgb, var(--c) 35%, #000) 70%, transparent 100%);
   border-top: 2px solid var(--r);
   border-bottom: 2px solid var(--r);
-  animation: ult-sweep 1.4s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+  animation: ult-sweep 1.9s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
   transform: skewY(-4deg);
+  box-shadow: 0 0 60px color-mix(in srgb, var(--r) 50%, transparent);
+}
+
+.ult-splash:has(.ult-card)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 40%, rgba(255, 255, 255, 0.35), transparent 60%), rgba(0, 0, 0, 0.35);
+  animation: ult-dim 1.9s ease-out forwards;
+}
+
+@keyframes ult-dim {
+  0% {
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.ult-rays {
+  position: absolute;
+  left: 14%;
+  top: 50%;
+  width: 420px;
+  height: 420px;
+  margin: -210px 0 0 -60px;
+  background: repeating-conic-gradient(from 0deg, color-mix(in srgb, var(--r) 45%, transparent) 0deg 6deg, transparent 6deg 18deg);
+  mask: radial-gradient(circle, #000 15%, transparent 68%);
+  animation: ult-spin 1.9s linear forwards;
+  pointer-events: none;
+}
+
+@keyframes ult-spin {
+  to {
+    transform: rotate(80deg) scale(1.25);
+  }
 }
 
 .ult-card img {
-  width: 160px;
-  height: 160px;
-  filter: drop-shadow(0 0 18px var(--r));
+  position: relative;
+  width: 220px;
+  height: 220px;
+  filter: drop-shadow(0 0 22px var(--r)) drop-shadow(0 0 6px #fff);
 }
 
 .ult-champ {
@@ -1493,8 +1545,12 @@ select:disabled {
   text-transform: uppercase;
 }
 
+.ult-text {
+  position: relative;
+}
+
 .ult-name {
-  font-size: 2.4em;
+  font-size: 3.1em;
   font-weight: 800;
   color: #fff;
   text-shadow: 0 0 14px var(--r), 0 2px 0 #000;
@@ -1563,3 +1619,14 @@ select:disabled {
   align-items: center;
   margin-right: 14px;
 }
+
+.alg-note {
+  font-size: 11px;
+  color: var(--muted, #9a8f7a);
+  margin-top: 4px;
+  line-height: 1.3;
+}
+.region-select.second {
+  opacity: 0.9;
+}
+

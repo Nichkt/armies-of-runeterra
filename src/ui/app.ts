@@ -121,7 +121,7 @@ export class App {
     const seats: SeatConfig[] = [];
     const shuffled = [...PLAYABLE_REGIONS].sort(() => Math.random() - 0.5);
     for (let i = 0; i < 8; i++) {
-      const regions = [0, 1, 2].map((j) => shuffled[(i * 3 + j) % shuffled.length]);
+      const regions = (i > 0 && Math.random() < 0.5 ? [0, 1] : [0]).map((j) => shuffled[(i * 2 + j) % shuffled.length]);
       seats.push({
         name: i === 0 ? 'Summoner' : `Bot ${i}`,
         kind: i === 0 ? 'human' : i === 1 ? 'normal' : 'off',
@@ -222,22 +222,27 @@ export class App {
             ] as [Kind, string][]
           ).map(([v, l]) => h('option', { value: v, selected: seat.kind === v }, l)),
         );
-        const regionSels = seat.regions.map((r, j) =>
+        // One required region and an optional second; only single-region armies can reach the tier-11 finale.
+        const regionSels = [0, 1].map((j) =>
           h(
             'select',
             {
-              class: 'region-select',
+              class: `region-select${j === 1 ? ' second' : ''}`,
               disabled: seat.kind === 'off',
+              title: j === 1 ? 'Optional second region. Two-region armies cap mastery at 10 and cannot summon either final unit.' : 'Main region',
               onchange: (e: Event) => {
-                const v = (e.target as HTMLSelectElement).value as PlayableRegionId;
-                const other = seat.regions.indexOf(v);
-                if (other >= 0 && other !== j) seat.regions[other] = seat.regions[j];
-                seat.regions[j] = v;
+                const v = (e.target as HTMLSelectElement).value as PlayableRegionId | '';
+                if (j === 0) {
+                  seat.regions = [v as PlayableRegionId, ...seat.regions.slice(1).filter((r) => r !== v)];
+                } else {
+                  seat.regions = v && v !== seat.regions[0] ? [seat.regions[0], v] : [seat.regions[0]];
+                }
                 fixChampion(seat);
                 renderSeats();
               },
             },
-            PLAYABLE_REGIONS.map((pr) => h('option', { value: pr, selected: pr === r }, `${REGIONS[pr].glyph} ${REGIONS[pr].name}`)),
+            j === 1 ? h('option', { value: '', selected: seat.regions.length < 2 }, '\u2014 none (unlocks tier 11) \u2014') : null,
+            PLAYABLE_REGIONS.filter((pr) => j === 0 || pr !== seat.regions[0]).map((pr) => h('option', { value: pr, selected: pr === seat.regions[j] }, `${REGIONS[pr].glyph} ${REGIONS[pr].name}`)),
           ),
         );
         seatsEl.append(
@@ -259,7 +264,7 @@ export class App {
             h('span', { class: 'regions' }, regionSels, h('span', { class: 'plus-neutral', title: 'Everyone can also recruit jungle and epic monsters' }, '+ Jungle')),
             button('🎲', () => {
               const pool = [...PLAYABLE_REGIONS].sort(() => Math.random() - 0.5);
-              seat.regions = pool.slice(0, 3);
+              seat.regions = pool.slice(0, Math.random() < 0.5 ? 1 : 2);
               fixChampion(seat);
               renderSeats();
             }, 'small', { title: 'Random regions', disabled: seat.kind === 'off' }),
@@ -328,7 +333,7 @@ export class App {
       const map = currentMap();
       const active = seats.slice(0, map.maxPlayers).filter((s) => s.kind !== 'off');
       if (active.length < 2) return toast('At least two summoners are needed.');
-      for (const s of active) if (new Set(s.regions).size !== 3) return toast(`${s.name} must pick three different regions.`);
+      for (const s of active) if (s.regions.length < 1 || s.regions.length > 2 || new Set(s.regions).size !== s.regions.length) return toast(`${s.name} must pick one or two different regions.`);
       const players: PlayerSetup[] = active.map((s, i) => ({
         name: s.name.trim() || `Player ${i + 1}`,
         kind: s.kind === 'human' ? 'human' : 'ai',
@@ -351,7 +356,7 @@ export class App {
         h('h2', {}, 'Battlefield'),
         mapsEl,
         h('h2', {}, 'Summoners & Champion Select'),
-        h('p', { class: 'muted small' }, 'Each summoner picks three regions to recruit from and locks in one champion from them. Only champions can take Nexuses, Turrets and Inhibitors. Summoners take turns in order; later summoners start with +25 VP per earlier one.'),
+        h('p', { class: 'muted small' }, 'Each summoner picks one or two regions to recruit from and locks in one champion from them. A single-region army can master its region all the way to the tier-11 finale; a two-region army has more variety but caps at mastery 10. Only champions can take Nexuses, Turrets and Inhibitors. Summoners take turns in order; later summoners start with +25 VP per earlier one.'),
         seatsEl,
         h('h2', {}, 'Rules'),
         optsEl,
@@ -654,9 +659,9 @@ export class App {
         h('li', {}, 'Press End Turn (E) when you are done. Use "Ready units" (Enter) to mark every unit that has not acted yet.'),
       ),
       h('h3', {}, 'Champions'),
-      h('p', {}, 'Every summoner locks in one champion from their three regions. Only champions can capture a Nexus, Turret or Inhibitor. Each champion has an ultimate (R) with a cooldown in turns: strikes, executes, area blasts, quakes around the champion, or heals for nearby allies. If your champion is slain, respawn them at a Nexus for 40 gold.'),
+      h('p', {}, 'Every summoner locks in one champion from their regions (two champions per region). Only champions can capture a Nexus, Turret or Inhibitor. Each champion has an ultimate (R) with a cooldown in turns: strikes, executes, area blasts, piercing beams, multi-target volleys, quakes around the champion, or heals for nearby allies. Many also stun (the target loses its next turn and cannot counter-attack), shield the champion, drain health, or refund their cooldown on a kill. If your champion is slain, respawn them at a Nexus for 40 gold.'),
       h('h3', {}, 'Mastery'),
-      h('p', {}, 'You recruit from three regions plus the jungle. Each region starts at mastery 2, so you can summon its tier 1 and 2 units. Summon a unit of your current mastery tier to raise it, unlocking the next unit. Jungle and epic monsters need your best mastery to reach their tier. Rival regions (Demacia–Noxus, Ionia–Noxus, Piltover–Zaun, Shurima–Icathia) lose mastery when you favour their enemy, and favouring the Shadow Isles weakens all your other masteries a little.'),
+      h('p', {}, 'You recruit from one or two regions plus the jungle. Mastery caps at 10 with two regions; only a single-region army can reach mastery 11 and summon its final unit. Each region starts at mastery 2, so you can summon its tier 1 and 2 units. Summon a unit of your current mastery tier to raise it, unlocking the next unit. Jungle and epic monsters need your best mastery to reach their tier. Rival regions (Demacia–Noxus, Ionia–Noxus, Piltover–Zaun, Shurima–Icathia) lose mastery when you favour their enemy, and favouring the Shadow Isles weakens all your other masteries a little.'),
       h('h3', {}, 'Combat'),
       h('p', {}, 'Every unit has 10 HP. Damage depends on attack, the defender’s defense and cover from terrain, and the attacker’s remaining HP. Wounded units hit softer. If the defender survives and the attacker is within its range, it strikes back. Hover an enemy while a unit is selected to see a forecast.'),
       h('h3', {}, 'Special terrain'),

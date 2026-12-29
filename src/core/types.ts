@@ -96,9 +96,10 @@ export interface UnitDef {
 /**
  * strike: fixed damage to one enemy in range. execute: like strike, plus 1 per 2 HP the target is missing.
  * blast: damage to an enemy in range and every enemy next to it. quake: damage to every enemy within radius of the caster.
- * mend: heal the caster and every ally within radius.
+ * mend: heal the caster and every ally within radius. line: a beam hitting every enemy along a straight line.
+ * volley: hits the `hits` nearest enemies within range.
  */
-export type UltKind = 'strike' | 'execute' | 'blast' | 'quake' | 'mend';
+export type UltKind = 'strike' | 'execute' | 'blast' | 'quake' | 'mend' | 'line' | 'volley';
 
 export interface Ultimate {
   name: string;
@@ -109,6 +110,24 @@ export interface Ultimate {
   /** Own turns before it can be used again. */
   cooldown: number;
   text: string;
+  /** Blast radius around the target (default 1). */
+  radius?: number;
+  /** Volley: how many enemies are hit. */
+  hits?: number;
+  /** Victims lose their next turn and cannot counter-attack until then. */
+  stun?: boolean;
+  /** Victims are poisoned for this many turns. */
+  poison?: number;
+  /** The caster (and allies in a mend) gain a shield absorbing this much damage until their next turn. */
+  shield?: number;
+  /** The caster heals for the damage dealt. */
+  drain?: boolean;
+  /** Getting a kill refreshes the cooldown. */
+  reset?: boolean;
+  /** Bonus damage per 2 HP the victim is missing (execute-style), for any damaging kind. */
+  reap?: boolean;
+  /** Mend only: also deals this much damage to enemies in the area. */
+  pulse?: number;
 }
 
 export type TerrainId =
@@ -154,6 +173,10 @@ export interface Unit {
   xp?: number;
   /** Zaunite poison: turns left (1 damage at the start of its owner's turn, never lethal). */
   poison?: number;
+  /** Stunned by an ultimate: skips its owner's next turn and cannot counter-attack. */
+  stunned?: boolean;
+  /** Absorbs damage until its owner's next turn. */
+  shield?: number;
 }
 
 export type AiLevel = 'easy' | 'normal' | 'hard';
@@ -258,7 +281,9 @@ export type GameEvent =
   | { type: 'death'; unitId: number; x: number; y: number; defId: string; owner: number; by: number | null; byUnit: number | null; firstBlood?: boolean }
   | { type: 'undying'; unitId: number; x: number; y: number }
   | { type: 'capture'; x: number; y: number; owner: number; prev: number | null; kind: StructureKind }
-  | { type: 'ult'; unitId: number; name: string; x: number; y: number; area: Point[] }
+  | { type: 'ult'; unitId: number; name: string; x: number; y: number; area: Point[]; target?: Point }
+  /** A status from an ultimate: stunned, shielded, a stun skipping a turn, or a shield soaking a hit. */
+  | { type: 'status'; unitId: number; x: number; y: number; status: 'stun' | 'shield' | 'skip' | 'block'; amount?: number }
   | { type: 'summon'; unitId: number }
   /** An owned Turret fires at an enemy at the start of its owner's turn. */
   | { type: 'turret'; x: number; y: number; owner: number; targetId: number; to: Point }
