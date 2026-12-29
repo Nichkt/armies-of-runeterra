@@ -1,18 +1,23 @@
 import { aiNextCommand } from '../ai/ai';
 import { previewAttack, coverStars } from '../core/combat';
-import { applyCommand } from '../core/game';
+import { applyCommand, deserialize, serialize } from '../core/game';
 import { reachable, pathTo } from '../core/pathfinding';
 import {
   allegianceLevel,
   ALLEGIANCE_PER_LEVEL,
   attackTargets,
+  buyBlocker,
   canCaptureAt,
+  canShop,
   currentPlayer,
+  demolishTargets,
   dist,
   healTargets,
   idx,
   incomeFor,
+  isJungle,
   structureAt,
+  summoners,
   summonOptions,
   summonTiles,
   terrainAt,
@@ -22,17 +27,25 @@ import {
   ultTargets,
   ultUsefulHere,
 } from '../core/queries';
+import { MAX_DRAKES, RANK_XP, unitStats } from '../core/stats';
 import type { Command, GameEvent, GameState, Point, Unit, UnitDef } from '../core/types';
-import { REGIONS } from '../data/regions';
+import { teamOf, TURRET_DAMAGE, TURRET_RANGE } from '../core/vision';
+import { ITEM_BY_ID, ITEMS, MAX_ITEMS } from '../data/items';
+import { REGION_PASSIVES, REGIONS } from '../data/regions';
 import { TERRAIN } from '../data/terrain';
 import { ABILITY_INFO, getDef } from '../data/units';
+import { attackLook, type AttackStyle } from '../render/attack-fx';
 import { emptyHighlights, Renderer } from '../render/renderer';
 import { unitIcon } from '../render/sprites';
+import { mapPreview } from '../render/terrain';
+import { audio, type Sfx } from './audio';
 import { button, clear, h, modal, toast } from './dom';
 import { storage } from './storage';
 
 export interface GameHooks {
   objectiveText?: string;
+  /** Called after every HUD refresh (the tutorial coach uses this to advance its steps). */
+  onRefresh?(screen: GameScreen): void;
   onQuit(): void;
   /** Called once when the game ends; return true to suppress the default game-over dialog. */
   onGameOver?(state: GameState): boolean | void;
@@ -83,13 +96,24 @@ export class GameScreen {
   private bannerBusy = false;
   private bannerEl!: HTMLElement;
   private compassEl!: HTMLElement;
+  private shopBtn!: HTMLButtonElement;
+  private undoBtn!: HTMLButtonElement;
+  private minimap!: HTMLCanvasElement;
+  private minimapBase: { key: string; canvas: HTMLCanvasElement } | null = null;
+  private splashEl!: HTMLElement;
+  /** Serialized states before each undoable move this turn (Civ-style "undo move"). */
+  private undoStack: string[] = [];
+  /** Hovered village: its turret range is outlined while idle. */
+  private turretHover: Set<number> | null = null;
 
   constructor(root: HTMLElement, state: GameState, hooks: GameHooks) {
     this.root = root;
     this.state = state;
     this.hooks = hooks;
+    audio.configure(this.settings.sound, this.settings.voice);
     this.build();
     window.addEventListener('keydown', this.keyHandler);
+    this.initViewer();
     this.refresh();
     void this.startTurn(true);
   }
@@ -98,10 +122,25 @@ export class GameScreen {
     this.destroyed = true;
     this.renderer.destroy();
     window.removeEventListener('keydown', this.keyHandler);
+    window.speechSynthesis?.cancel();
   }
 
   get gameState(): GameState {
     return this.state;
+  }
+
+  /** Current interaction mode (the tutorial coach reads this). */
+  get modeKind(): Mode['kind'] {
+    return this.mode.kind;
+  }
+
+  /** Fog of war: show the board as the (first) human summoner sees it; AI-only games reveal everything. */
+  private initViewer(): void {
+    const s = this.state;
+    if (!s.fog) return this.renderer.setViewer(null);
+    const cur = currentPlayer(s);
+    const human = cur.kind === 'human' ? cur : s.players.find((p) => p.kind === 'human');
+    this.renderer.setViewer(human ? teamOf(s, human.id) : null);
   }
 
   // ------------------------------------------------------------------ layout
@@ -135,16 +174,26 @@ export class GameScreen {
       button('\u2302', () => this.renderer.fit(), '', { title: 'Re-centre map (Home)', 'aria-label': 'Re-centre map' }),
     );
     this.compassEl = compass;
+    const shopBtn = button('Shop (B)', () => this.openShop(), '', { 'data-testid': 'shop', title: 'Buy items for your champion (at your Nexus, or while it is dead)' });
+    const undoBtn = button('\u21B6 Undo', () => this.undo(), 'undo-btn', { 'data-testid': 'undo', title: 'Undo the last move (Ctrl+Z). Only moves that revealed nothing new can be undone.' });
+    this.shopBtn = shopBtn;
+    this.undoBtn = undoBtn;
+    this.minimap = h('canvas', { class: 'minimap', 'data-testid': 'minimap', title: 'Minimap: click to jump there' }) as HTMLCanvasElement;
+    this.minimap.addEventListener('click', (e) => this.onMinimapClick(e));
+    this.splashEl = h('div', { class: 'ult-splash', 'aria-hidden': 'true' });
     const screen = h(
       'div',
       { class: 'game' },
-      h('header', { class: 'topbar' }, top, h('div', { class: 'top-buttons' }, readyBtn, summonBtn, endBtn, button('Menu', () => this.openMenu(), '', { 'data-testid': 'menu' }))),
-      h('div', { class: 'game-main' }, h('div', { class: 'board' }, canvas, this.bannerEl, view, actions), h('aside', { class: 'side' }, info, allegiance, players, log)),
+      h('header', { class: 'topbar' }, top, h('div', { class: 'top-buttons' }, undoBtn, readyBtn, shopBtn, summonBtn, endBtn, button('Menu', () => this.openMenu(), '', { 'data-testid': 'menu' }))),
+      h('div', { class: 'game-main' }, h('div', { class: 'board' }, canvas, this.splashEl, this.bannerEl, view, actions, h('div', { class: 'minimap-wrap' }, this.minimap)), h('aside', { class: 'side' }, info, allegiance, players, log)),
     );
     this.root.append(screen);
     this.els = { top, info, allegiance, players, log, actions, endBtn, summonBtn, readyBtn };
     this.renderer = new Renderer(canvas, this.state);
     this.renderer.speed = this.settings.animSpeed;
+    this.renderer.showWeather = this.settings.weather;
+    this.renderer.showDayNight = this.settings.dayNight;
+    this.renderer.onEvent = (e) => this.onRenderEvent(e);
     if (this.settings.rotation) this.renderer.rotate(this.settings.rotation);
     this.updateCompass();
 
@@ -188,12 +237,21 @@ export class GameScreen {
     const human = this.isHumanTurn();
     clear(this.els.top);
     this.els.top.append(
-      h('span', { class: 'chip', style: `--c:${p.color}` }, h('span', { class: 'dot' }), p.name, p.kind === 'ai' ? h('small', {}, ` (AI ${p.aiLevel})`) : null),
+      ...[h('span', { class: 'chip', style: `--c:${p.color}` }, h('span', { class: 'dot' }), p.name, p.kind === 'ai' ? h('small', {}, ` (AI ${p.aiLevel})`) : null),
       h('span', { class: 'stat', title: 'Round / turn limit' }, `Round ${s.round}/${s.turnLimit}`),
       h('span', { class: 'stat mana', title: 'Gold (+income next turn)', 'data-testid': 'mana' }, `🪙 ${p.mana}`, h('small', {}, ` +${inc.mana}`)),
       h('span', { class: 'stat vp', title: 'Victory points (+per turn)' }, `★ ${p.vp}`, s.objective.kind === 'standard' ? h('small', {}, ` / ${s.vpTarget}`) : null),
+      p.drakes ? h('span', { class: 'stat buff drake', title: `Elemental Drake stacks: +${p.drakes * 8}% attack for every unit (max ${MAX_DRAKES})` }, `\uD83D\uDC09 ${p.drakes}`) : null,
+      p.baron ? h('span', { class: 'stat buff baron', title: `Hand of Baron: +20% attack, +1 armour for ${p.baron} more turn${p.baron === 1 ? '' : 's'}` }, `\uD83D\uDC7E ${p.baron}`) : null,
       h('span', { class: 'objective', title: 'Objective' }, this.objectiveText()),
+      ].filter((x): x is HTMLSpanElement => !!x),
     );
+    this.renderer.refreshVision();
+    const shopOk = human && s.status === 'playing' && canShop(s, p.id);
+    this.shopBtn.disabled = !human || s.status !== 'playing';
+    this.shopBtn.classList.toggle('glow', shopOk && ITEMS.some((it) => !buyBlocker(s, p.id, it.id)));
+    this.undoBtn.disabled = !human || !this.undoStack.length || this.mode.kind === 'locked';
+    this.undoBtn.hidden = !human;
     this.els.endBtn.disabled = !human || s.status !== 'playing';
     const waiting = human ? this.readyUnits().length : 0;
     this.els.endBtn.textContent = waiting ? `Next unit \u25B8 (${waiting})` : 'End Turn (E)';
@@ -227,7 +285,7 @@ export class GameScreen {
 
     clear(this.els.players);
     this.els.players.append(h('h3', {}, 'Summoners'));
-    for (const pl of s.players) {
+    for (const pl of summoners(s)) {
       const units = s.units.filter((u) => u.owner === pl.id).length;
       const structs = s.structures.filter((st) => st.owner === pl.id).length;
       this.els.players.append(
@@ -251,6 +309,8 @@ export class GameScreen {
 
     this.updateInfo();
     this.updateActions();
+    this.drawMinimap();
+    this.hooks.onRefresh?.(this);
   }
 
   private objectiveText(): string {
@@ -278,12 +338,15 @@ export class GameScreen {
       el.append(h('h3', {}, 'Battlefield'), h('p', { class: 'muted' }, 'Hover a tile or unit for details. Click your units to command them.'));
       return;
     }
-    const unit = unitAt(s, tile.x, tile.y);
+    const found = unitAt(s, tile.x, tile.y);
+    const unit = found && this.renderer.unitVisible(found) ? found : undefined;
     if (unit) el.append(this.unitCard(unit));
     const forecast = this.forecastFor(tile);
     if (forecast) el.append(forecast);
     const t = TERRAIN[terrainAt(s, tile.x, tile.y)];
     const st = structureAt(s, tile.x, tile.y);
+    const fogged = !this.renderer.tileVisible(tile);
+    const brush = s.fog && terrainAt(s, tile.x, tile.y) === 'forest';
     el.append(
       h(
         'div',
@@ -291,13 +354,23 @@ export class GameScreen {
         h('b', {}, t.name),
         ` · cover ${'★'.repeat(t.defense + (st ? 1 : 0)) || 'none'}`,
         h('div', { class: 'muted' }, t.description),
+        brush ? h('div', { class: 'muted small' }, 'Brush: units here are hidden from enemies who are not adjacent.') : null,
+        fogged ? h('div', { class: 'fog-note' }, this.renderer.tileExploredAt(tile) ? 'Fogged: you cannot see units here right now.' : 'Unexplored.') : null,
         st
           ? h(
               'div',
               {},
               h('b', {}, STRUCT_NAME[st.kind]),
               ` · ${st.owner === null ? 'unclaimed' : s.players[st.owner].name}`,
-              h('div', { class: 'muted' }, st.kind === 'nexus' ? 'Summon units here. +20 gold, +50 VP per turn.' : st.kind === 'village' ? '+10 gold, +25 VP per turn.' : 'Teleport between your Inhibitors. +15 gold, +75 VP per turn.'),
+              h(
+                'div',
+                { class: 'muted' },
+                st.kind === 'nexus'
+                  ? 'Summon units and buy items here. +20 gold, +50 VP per turn.'
+                  : st.kind === 'village'
+                    ? `+10 gold, +25 VP per turn. Once captured it fires on one enemy within ${TURRET_RANGE} tiles (line of sight) for ${TURRET_DAMAGE} damage at the start of each of its owner's turns.`
+                    : 'Teleport between your Inhibitors. +15 gold, +75 VP per turn.',
+              ),
             )
           : null,
       ),
@@ -306,9 +379,17 @@ export class GameScreen {
 
   private unitCard(unit: Unit): HTMLElement {
     const def = getDef(unit.defId);
-    const owner = this.state.players[unit.owner];
+    const s = this.state;
+    const owner = s.players[unit.owner];
     const reg = REGIONS[def.region];
-    const range = def.maxRange > 1 ? `${def.minRange}–${def.maxRange}` : '1';
+    const st = unitStats(s, unit);
+    const range = st.maxRange > 1 ? `${st.minRange}–${st.maxRange}` : '1';
+    const fmt = (v: number) => (Math.round(v * 10) / 10).toString();
+    const boosted = (v: number, base: number) => (Math.abs(v - base) > 0.01 ? 'boosted' : '');
+    const xp = unit.xp ?? 0;
+    const next = RANK_XP[st.rank];
+    const items = owner.items && unit.defId === owner.champion ? owner.items : [];
+    const passive = def.region !== 'neutral' ? REGION_PASSIVES[def.region] : null;
     return h(
       'div',
       { class: 'unit-card' },
@@ -319,25 +400,39 @@ export class GameScreen {
         h(
           'div',
           {},
-          h('div', { class: 'unit-name' }, def.name, unit.boss ? h('span', { class: 'boss-tag' }, ' BOSS') : null),
+          h('div', { class: 'unit-name' }, def.name, unit.boss ? h('span', { class: 'boss-tag' }, ' BOSS') : null, st.rank ? h('span', { class: 'rank-tag', title: `Rank ${st.rank}: +${st.rank * 10}% attack, +${st.rank * 0.5} armour` }, ' ' + '\u25B2'.repeat(st.rank)) : null),
           h('div', { class: 'muted' }, `${def.tier ? `${reg.name} · tier ${def.tier}` : `${def.title ?? 'Champion'}`} · ${owner.name}`),
           h('div', { class: 'hpbar' }, h('span', { style: `width:${unit.hp * 10}%` }), h('em', {}, `${unit.hp}/10 HP`)),
+          !isJungle(s, unit.owner) ? h('div', { class: 'xpbar', title: next ? `${xp}/${next} XP to rank ${st.rank + 1}` : 'Max rank' }, h('span', { style: `width:${next ? Math.round((xp / next) * 100) : 100}%` })) : null,
         ),
       ),
       h(
         'div',
         { class: 'stats' },
-        h('span', { title: 'Attack' }, `⚔ ${def.attack}`),
-        h('span', { title: 'Defense' }, `⛨ ${def.defense}`),
-        h('span', { title: 'Move' }, `➶ ${def.move} ${def.moveType}`),
-        h('span', { title: 'Range' }, `◎ ${range}`),
-        h('span', { title: 'Cover here' }, `★ ${coverStars(this.state, unit)}`),
+        h('span', { title: 'Attack (with rank, items and buffs)', class: boosted(st.attack, def.attack) }, `⚔ ${fmt(st.attack)}`),
+        h('span', { title: 'Armour', class: boosted(st.defense, def.defense) }, `⛨ ${fmt(st.defense)}`),
+        h('span', { title: 'Move', class: boosted(st.move, def.move) }, `➶ ${st.move} ${def.moveType}`),
+        h('span', { title: 'Range', class: boosted(st.maxRange, def.maxRange) }, `◎ ${range}`),
+        h('span', { title: 'Cover here' }, `★ ${coverStars(s, unit)}`),
       ),
-      def.abilities.length
+      unit.poison ? h('div', { class: 'status poison' }, `\u2620 Poisoned: 1 damage per turn for ${unit.poison} more turn${unit.poison === 1 ? '' : 's'}`) : null,
+      st.regen ? h('div', { class: 'status regen' }, `\u271A Regenerates ${st.regen} HP each turn`) : null,
+      st.thorns ? h('div', { class: 'status' }, `Thorns: reflects ${st.thorns} to melee attackers`) : null,
+      st.abilities.length
         ? h(
             'div',
             { class: 'abilities' },
-            def.abilities.map((a) => h('span', { class: 'ability', title: ABILITY_INFO[a].text }, ABILITY_INFO[a].name)),
+            st.abilities.map((a) => h('span', { class: 'ability', title: ABILITY_INFO[a].text }, ABILITY_INFO[a].name)),
+          )
+        : null,
+      items.length
+        ? h(
+            'div',
+            { class: 'item-row' },
+            items.map((id) => {
+              const it = ITEM_BY_ID[id];
+              return it ? h('span', { class: 'item-chip', title: `${it.name}: ${it.text}` }, it.icon, ' ', it.name) : null;
+            }),
           )
         : null,
       def.ult
@@ -349,8 +444,9 @@ export class GameScreen {
             h('div', { class: 'muted small' }, def.ult.text),
           )
         : null,
+      passive ? h('div', { class: 'passive muted small', title: 'Region passive' }, h('b', {}, `${reg.glyph} ${passive.name}: `), passive.text) : null,
       unit.kills ? h('div', { class: 'muted' }, `Kills: ${unit.kills}`) : null,
-      unit.acted && unit.owner === this.state.current ? h('div', { class: 'muted' }, 'Has acted this turn.') : null,
+      unit.acted && unit.owner === s.current ? h('div', { class: 'muted' }, 'Has acted this turn.') : null,
     );
   }
 
@@ -378,9 +474,12 @@ export class GameScreen {
       const ult = this.ultOption(m.unit, m.dest);
       if (ult) el.append(button(`R · ${def.ult!.name}`, () => this.tryUlt(), 'ult', { 'data-testid': 'ult', title: def.ult!.text }));
       const moved = m.dest.x !== m.unit.x || m.dest.y !== m.unit.y;
+      const ust = unitStats(this.state, m.unit);
+      for (const st of demolishTargets(this.state, { ...m.unit, x: m.dest.x, y: m.dest.y }, m.dest))
+        el.append(button(`Demolish ${STRUCT_NAME[st.kind]} (X)`, () => this.commit(m.unit, m.dest, { kind: 'demolish', x: st.x, y: st.y }), 'danger', { 'data-testid': 'demolish', title: 'Smash this enemy structure back to neutral. The Herald is spent.' }));
       if (this.renderer.highlights.attack.size) el.append(h('span', { class: 'hint' }, 'Click a red target to attack'));
-      else if (def.maxRange > 1 && moved && def.abilities.includes('siege')) el.append(h('span', { class: 'hint warn' }, "Siege: can't fire after moving"));
-      else if (def.maxRange > 1) el.append(h('span', { class: 'hint' }, `No targets in range (${def.minRange}\u2013${def.maxRange})`));
+      else if (ust.maxRange > 1 && moved && ust.abilities.includes('siege')) el.append(h('span', { class: 'hint warn' }, "Siege: can't fire after moving"));
+      else if (ust.maxRange > 1) el.append(h('span', { class: 'hint' }, `No targets in range (${ust.minRange}\u2013${ust.maxRange})`));
       if (this.renderer.highlights.heal.size) el.append(h('span', { class: 'hint' }, 'Click a green ally to mend'));
       el.append(button('Wait (W)', () => this.commit(m.unit, m.dest, { kind: 'wait' }), '', { 'data-testid': 'wait' }));
       el.append(button('Cancel (Esc)', () => this.cancel()));
@@ -483,10 +582,10 @@ export class GameScreen {
 
   /** Tiles a ranged unit could fire on from `from` (empty for melee, or siege units that moved). */
   private rangeFrom(unit: Unit, from: Point, moved: boolean): Set<number> {
-    const def = getDef(unit.defId);
+    const st = unitStats(this.state, unit);
     const out = new Set<number>();
-    if (def.maxRange <= 1 || (moved && def.abilities.includes('siege'))) return out;
-    this.addRing(out, from, def.minRange, def.maxRange);
+    if (st.maxRange <= 1 || (moved && st.abilities.includes('siege'))) return out;
+    this.addRing(out, from, st.minRange, st.maxRange);
     return out;
   }
 
@@ -506,7 +605,7 @@ export class GameScreen {
   /** Where a unit can move, and every tile it could strike this turn (move + attack). */
   private threatOf(unit: Unit): { move: Set<number>; strike: Set<number> } {
     const s = this.state;
-    const def = getDef(unit.defId);
+    const def = unitStats(s, unit);
     const move = new Set(reachable(s, unit).keys());
     const strike = new Set<number>();
     const siege = def.abilities.includes('siege');
@@ -522,7 +621,7 @@ export class GameScreen {
   private mpNote(unit: Unit, dest: Point): string {
     const node = reachable(this.state, unit).get(idx(this.state, dest.x, dest.y));
     if (!node || node.teleport) return '';
-    const left = getDef(unit.defId).move - node.cost;
+    const left = unitStats(this.state, unit).move - node.cost;
     return left > 0 ? `${left} MP left` : 'No MP left';
   }
 
@@ -648,6 +747,7 @@ export class GameScreen {
       const dy = e.clientY - this.drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 6) this.drag.moved = true;
       if (this.drag.moved) {
+        this.renderer.stopGlide();
         this.renderer.camX = this.drag.camX - dx;
         this.renderer.camY = this.drag.camY - dy;
         this.renderer.clampCamera();
@@ -664,7 +764,24 @@ export class GameScreen {
       hl.attack = new Set(target ? ultArea(this.state, { ...m.unit, x: m.dest.x, y: m.dest.y }, m.dest, target).map((p) => idx(this.state, p.x, p.y)) : []);
     }
     this.hoverPreview(t);
+    this.turretPreview(t);
     this.updateInfo();
+  }
+
+  /** Idle hover over a turret: outline the tiles it can fire on. */
+  private turretPreview(t: Point | null): void {
+    if (this.mode.kind !== 'idle' && this.mode.kind !== 'locked') return;
+    const st = t ? structureAt(this.state, t.x, t.y) : undefined;
+    const hl = this.renderer.highlights;
+    if (st && st.kind === 'village' && st.owner !== null) {
+      const ring = new Set<number>();
+      this.addRing(ring, st, 1, TURRET_RANGE);
+      this.turretHover = ring;
+      hl.range = ring;
+    } else if (this.turretHover) {
+      if (hl.range === this.turretHover) hl.range = new Set();
+      this.turretHover = null;
+    }
   }
 
   /** Civ-style previews while a unit is selected: path, MP left, attack range and combat odds. */
@@ -778,11 +895,20 @@ export class GameScreen {
   /** Applies a human command, animates it, and continues the game flow. */
   async run(cmd: Command): Promise<boolean> {
     if (!this.isHumanTurn() || this.mode.kind === 'locked') return false;
+    const undoable = cmd.type === 'unit' && cmd.action.kind === 'wait';
+    const snap = undoable ? serialize(this.state) : null;
+    const seenBefore = undoable ? this.visibleEnemyIds() : null;
     const res = applyCommand(this.state, cmd);
     if (!res.ok) {
       toast(res.error ?? 'Not allowed.');
       return false;
     }
+    if (snap && seenBefore && res.events.every((e) => e.type === 'move')) {
+      const revealed = [...this.visibleEnemyIds()].some((id) => !seenBefore.has(id));
+      if (revealed) this.undoStack = [];
+      else this.undoStack.push(snap);
+    } else this.undoStack = [];
+    audio.play('click');
     this.mode = { kind: 'locked' };
     this.renderer.highlights = emptyHighlights();
     this.updateActions();
@@ -803,6 +929,179 @@ export class GameScreen {
       }
     }
     return true;
+  }
+
+  private visibleEnemyIds(): Set<number> {
+    this.renderer.refreshVision();
+    const me = currentPlayer(this.state).team;
+    return new Set(this.state.units.filter((u) => teamOf(this.state, u.owner) !== me && this.renderer.unitVisible(u)).map((u) => u.id));
+  }
+
+  /** Civ-style undo: take back the last plain move this turn (not attacks, captures or moves that revealed enemies). */
+  undo(): void {
+    if (!this.isHumanTurn() || this.mode.kind === 'locked') return;
+    const snap = this.undoStack.pop();
+    if (!snap) {
+      toast('Nothing to undo. Only plain moves this turn can be taken back.');
+      return;
+    }
+    Object.assign(this.state, deserialize(snap));
+    this.renderer.sync();
+    this.renderer.refreshVision();
+    storage.autosave(this.state);
+    this.mode = { kind: 'idle' };
+    this.renderer.highlights = emptyHighlights();
+    this.refresh();
+    toast('Move undone.');
+  }
+
+  /** Called by the renderer as each event starts animating: sound effects and the ultimate splash. */
+  private onRenderEvent(e: GameEvent): void {
+    const s = this.state;
+    const unitDef = (id: number) => {
+      const u = s.units.find((x) => x.id === id);
+      return u ? getDef(u.defId) : null;
+    };
+    const SFX_BY_STYLE: Partial<Record<AttackStyle, Sfx>> = {
+      slash: 'slash', thrust: 'slash', claw: 'slash', bite: 'slash', flurry: 'slash',
+      heavy: 'heavy', bash: 'heavy', smash: 'heavy',
+      arrow: 'arrow', bolt: 'arrow', dart: 'arrow', throw: 'arrow', boomerang: 'arrow', hook: 'arrow',
+      bullet: 'gun', pistols: 'gun', shotgun: 'gun',
+      cannon: 'explode', grenade: 'explode', bombs: 'explode',
+      mend: 'heal',
+    };
+    switch (e.type) {
+      case 'move':
+        audio.play('step');
+        break;
+      case 'attack': {
+        const d = unitDef(e.unitId);
+        audio.play(e.mend ? 'heal' : (d && SFX_BY_STYLE[attackLook(d).style]) || 'magic');
+        break;
+      }
+      case 'damage':
+        audio.play('hit');
+        break;
+      case 'heal':
+        audio.play('heal');
+        break;
+      case 'death':
+        audio.play('death');
+        break;
+      case 'capture':
+        audio.play('capture');
+        break;
+      case 'summon':
+      case 'respawn':
+        audio.play('summon');
+        break;
+      case 'turret':
+        audio.play('turret');
+        break;
+      case 'rankUp':
+        audio.play('rank');
+        break;
+      case 'bounty':
+      case 'buy':
+        audio.play('gold');
+        break;
+      case 'poison':
+        audio.play('poison');
+        break;
+      case 'demolish':
+        audio.play('demolish');
+        break;
+      case 'turn':
+        audio.play('turn');
+        break;
+      case 'gameOver': {
+        const humans = s.players.filter((p) => p.kind === 'human');
+        audio.play(!humans.length || e.winners.some((w) => s.players[w].kind === 'human') ? 'victory' : 'defeat');
+        break;
+      }
+      case 'ult': {
+        audio.play('ult');
+        const u = s.units.find((x) => x.id === e.unitId);
+        if (u) this.ultSplash(u, e.name);
+        break;
+      }
+    }
+  }
+
+  /** League-style ultimate splash: champion portrait sweeping across the board. */
+  private ultSplash(u: Unit, ultName: string): void {
+    if (this.renderer.speed === 0) return;
+    const def = getDef(u.defId);
+    const owner = this.state.players[u.owner];
+    const reg = REGIONS[def.region];
+    clear(this.splashEl);
+    const card = h(
+      'div',
+      { class: 'ult-card', style: `--c:${owner.color};--r:${reg.primary}` },
+      h('img', { src: unitIcon(def, owner.color, 160), width: 160, height: 160, alt: '' }),
+      h('div', { class: 'ult-text' }, h('div', { class: 'ult-champ' }, def.name), h('div', { class: 'ult-name' }, ultName)),
+    );
+    this.splashEl.append(card);
+    setTimeout(() => card.remove(), 1400 / Math.max(1, this.renderer.speed));
+  }
+
+  // ------------------------------------------------------------------ minimap
+
+  private drawMinimap(): void {
+    const s = this.state;
+    const c = this.minimap;
+    const tile = Math.max(3, Math.min(8, Math.floor(180 / Math.max(s.width, s.height))));
+    const key = `${s.mapId}|${s.theme}|${s.width}x${s.height}|${tile}`;
+    if (this.minimapBase?.key !== key) {
+      const bare = { ...s, units: [], structures: [] } as GameState;
+      this.minimapBase = { key, canvas: mapPreview(bare, tile) };
+    }
+    if (c.width !== s.width * tile || c.height !== s.height * tile) {
+      c.width = s.width * tile;
+      c.height = s.height * tile;
+    }
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(this.minimapBase.canvas, 0, 0);
+    const r = this.renderer;
+    if (s.fog && r.viewer !== null) {
+      for (let y = 0; y < s.height; y++)
+        for (let x = 0; x < s.width; x++) {
+          const p = { x, y };
+          if (r.tileVisible(p)) continue;
+          ctx.fillStyle = r.tileExploredAt(p) ? 'rgba(5,8,16,0.5)' : 'rgba(3,4,8,0.92)';
+          ctx.fillRect(x * tile, y * tile, tile, tile);
+        }
+    }
+    for (const st of s.structures) {
+      if (!r.tileExploredAt(st)) continue;
+      ctx.fillStyle = st.owner === null ? '#d8d2bc' : s.players[st.owner].color;
+      ctx.strokeStyle = st.kind === 'nexus' ? '#f0d68a' : '#111';
+      ctx.lineWidth = st.kind === 'nexus' ? 2 : 1;
+      const pad = st.kind === 'nexus' ? -1 : 0.5;
+      ctx.fillRect(st.x * tile + pad, st.y * tile + pad, tile - pad * 2, tile - pad * 2);
+      ctx.strokeRect(st.x * tile + pad, st.y * tile + pad, tile - pad * 2, tile - pad * 2);
+    }
+    for (const u of s.units) {
+      if (!r.unitVisible(u)) continue;
+      ctx.fillStyle = s.players[u.owner].color;
+      ctx.strokeStyle = '#000';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      const champ = getDef(u.defId).archetype === 'commander';
+      ctx.arc(u.x * tile + tile / 2, u.y * tile + tile / 2, tile * (champ ? 0.55 : 0.38), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  private onMinimapClick(e: MouseEvent): void {
+    const s = this.state;
+    const rect = this.minimap.getBoundingClientRect();
+    const x = Math.floor(((e.clientX - rect.left) / rect.width) * s.width);
+    const y = Math.floor(((e.clientY - rect.top) / rect.height) * s.height);
+    if (x < 0 || y < 0 || x >= s.width || y >= s.height) return;
+    this.renderer.focus({ x, y }, true);
   }
 
   private afterEvents(events: GameEvent[]): void {
@@ -829,12 +1128,22 @@ export class GameScreen {
         this.turnKills.set(e.by, n);
         const tone = me === null ? 'neutral' : e.by === me ? 'good' : e.owner === me ? 'bad' : 'neutral';
         if (e.firstBlood) this.queueBanner('FIRST BLOOD!', `${name(e.by)} drew first blood`, tone);
-        if (EPIC[e.defId]) this.queueBanner(`${EPIC[e.defId].toUpperCase()} HAS BEEN SLAIN`, `${name(e.by)} claims the buff`, tone);
-        else if (victim.archetype === 'commander') {
+        if (EPIC[e.defId]) {
+          if (!events.some((x) => x.type === 'buff')) this.queueBanner(`${EPIC[e.defId].toUpperCase()} HAS BEEN SLAIN`, `${name(e.by)} claims the buff`, tone);
+        } else if (victim.archetype === 'commander') {
           const head = me === null ? `${victim.name.toUpperCase()} HAS BEEN SLAIN` : e.owner === me ? 'YOUR CHAMPION HAS BEEN SLAIN' : e.by === me ? 'YOU HAVE SLAIN AN ENEMY' : 'AN ENEMY HAS BEEN SLAIN';
           this.queueBanner(head, `${name(e.by)} took down ${name(e.owner)}'s ${victim.name}`, tone);
         }
         if (n >= 2) this.queueBanner(MULTI_KILL[Math.min(5, n)], `${name(e.by)} is on a rampage`, tone);
+        else if (e.byUnit === null && !EPIC[e.defId] && victim.archetype !== 'commander' && !e.firstBlood && !isJungle(s, e.owner) && events.some((x) => x.type === 'turret' && x.targetId === e.unitId))
+          this.queueBanner('EXECUTED BY A TURRET', `${name(e.owner)}'s ${victim.name} strayed too close`, tone);
+      } else if (e.type === 'buff') {
+        const tone = me === null ? 'neutral' : e.player === me ? 'good' : 'bad';
+        this.queueBanner(e.name.toUpperCase(), `${name(e.player)}: ${e.text}`, tone);
+      } else if (e.type === 'demolish' && e.prev !== null) {
+        const what = e.kind === 'village' ? 'TURRET' : 'INHIBITOR';
+        const tone = me === null ? 'neutral' : e.prev === me ? 'bad' : 'good';
+        this.queueBanner(`${what} DEMOLISHED`, `The Rift Herald smashed ${name(e.prev)}'s ${what.toLowerCase()}`, tone);
       } else if (e.type === 'capture' && e.prev !== null && e.prev !== e.owner) {
         const what = e.kind === 'village' ? 'TURRET' : e.kind === 'hexgate' ? 'INHIBITOR' : 'NEXUS';
         const tone = me === null ? 'neutral' : e.owner === me ? 'good' : e.prev === me ? 'bad' : 'neutral';
@@ -860,6 +1169,7 @@ export class GameScreen {
     const el = h('div', { class: `banner ${b.tone}` }, h('div', { class: 'banner-text' }, b.text), b.sub ? h('div', { class: 'banner-sub' }, b.sub) : null);
     clear(this.bannerEl);
     this.bannerEl.append(el);
+    audio.say(b.text.replace(/!/g, ''));
     const hold = this.renderer.speed === 0 ? 700 : 1500 / Math.max(1, this.renderer.speed);
     setTimeout(() => {
       el.classList.add('out');
@@ -910,7 +1220,10 @@ export class GameScreen {
       return;
     }
     const p = currentPlayer(this.state);
+    this.undoStack = [];
     if (p.kind === 'ai') {
+      this.renderer.follow = this.settings.followAI;
+      if (this.state.fog && !this.state.players.some((x) => x.kind === 'human' && x.alive)) this.renderer.setViewer(null);
       this.mode = { kind: 'locked' };
       this.renderer.highlights = emptyHighlights();
       this.updateActions();
@@ -920,6 +1233,8 @@ export class GameScreen {
     const humans = this.state.players.filter((x) => x.kind === 'human' && x.alive).length;
     if (humans > 1 || (initial && this.state.round > 1)) await this.handoff();
     if (this.destroyed) return;
+    this.renderer.follow = true;
+    if (this.state.fog) this.renderer.setViewer(teamOf(this.state, p.id));
     this.mode = { kind: 'idle' };
     this.skipped.clear();
     this.refresh();
@@ -1037,7 +1352,20 @@ export class GameScreen {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(o);
     }
-    const body = h('div', { class: 'summon-panel', 'data-testid': 'summon-panel' }, h('h2', {}, 'Shop · Summon at a Nexus'), h('p', { class: 'muted' }, `Gold available: ${p.mana}. Summoning a region's highest unlocked unit raises your mastery.`));
+    const body = h(
+      'div',
+      { class: 'summon-panel', 'data-testid': 'summon-panel' },
+      h('h2', {}, 'Shop · Summon at a Nexus'),
+      h('p', { class: 'muted' }, `Gold available: ${p.mana}. Summoning a region's highest unlocked unit raises your mastery.`),
+      h(
+        'div',
+        { class: 'row left' },
+        button(`Champion items (${(p.items ?? []).length}/${MAX_ITEMS})`, () => {
+          close();
+          this.openShop();
+        }, 'gold', { 'data-testid': 'open-items' }),
+      ),
+    );
     for (const [name, list] of groups) {
       const region = list[0].def.region;
       const lvl = region !== 'neutral' ? allegianceLevel(p, region) : null;
@@ -1079,6 +1407,59 @@ export class GameScreen {
     close = modal(body, { dismissable: true });
   }
 
+  /** Item shop: champion items, bought at your Nexus (or while your champion is dead). */
+  openShop(): void {
+    if (!this.isHumanTurn() || this.mode.kind === 'locked') return;
+    const s = this.state;
+    const p = currentPlayer(s);
+    const owned = p.items ?? [];
+    let close = () => {};
+    const where = canShop(s, p.id) ? 'Your champion is at the Nexus: the shop is open.' : 'Bring your champion to (or next to) one of your Nexuses to shop. A dead champion can shop anywhere.';
+    const body = h(
+      'div',
+      { class: 'shop-panel', 'data-testid': 'shop-panel' },
+      h('h2', {}, `Item Shop · ${getDef(p.champion).name}`),
+      h('p', { class: 'muted' }, `Gold: ${p.mana}. Slots: ${owned.length}/${MAX_ITEMS}. Items stay with your champion through death. ${where}`),
+      h(
+        'div',
+        { class: 'item-slots' },
+        Array.from({ length: MAX_ITEMS }, (_, i) => {
+          const it = owned[i] ? ITEM_BY_ID[owned[i]] : null;
+          return h('div', { class: `item-slot ${it ? 'full' : ''}`, title: it ? `${it.name}: ${it.text}` : 'Empty slot' }, it ? it.icon : '');
+        }),
+      ),
+    );
+    const grid = h('div', { class: 'shop-grid' });
+    for (const it of ITEMS) {
+      const why = buyBlocker(s, p.id, it.id);
+      grid.append(
+        h(
+          'button',
+          {
+            class: `item-card ${why ? 'disabled' : ''} ${owned.includes(it.id) ? 'owned' : ''}`,
+            type: 'button',
+            'data-item': it.id,
+            title: why ?? it.text,
+            onclick: () => {
+              if (why) {
+                toast(why);
+                return;
+              }
+              close();
+              void this.run({ type: 'buy', item: it.id });
+            },
+          },
+          h('span', { class: 'item-icon' }, it.icon),
+          h('span', { class: 'item-name' }, it.name),
+          h('span', { class: 'item-cost' }, `\uD83E\uDE99 ${it.cost}`),
+          h('span', { class: 'item-text' }, it.text),
+        ),
+      );
+    }
+    body.append(grid, h('div', { class: 'row' }, button('Close', () => close())));
+    close = modal(body, { dismissable: true });
+  }
+
   private openMenu(): void {
     let close = () => {};
     const speed = h(
@@ -1113,6 +1494,23 @@ export class GameScreen {
         storage.saveSettings(this.settings);
       },
     });
+    const toggle = (key: 'sound' | 'voice' | 'weather' | 'dayNight' | 'followAI', label: string, apply: () => void) =>
+      h(
+        'label',
+        { class: 'setting' },
+        h('input', {
+          type: 'checkbox',
+          checked: this.settings[key],
+          'data-setting': key,
+          onchange: (e: Event) => {
+            this.settings[key] = (e.target as HTMLInputElement).checked;
+            storage.saveSettings(this.settings);
+            apply();
+          },
+        }),
+        ` ${label}`,
+      );
+    const applyAudio = () => audio.configure(this.settings.sound, this.settings.voice);
     const box = h(
       'div',
       { class: 'menu' },
@@ -1134,6 +1532,11 @@ export class GameScreen {
       h('label', { class: 'setting' }, 'Animation speed ', speed),
       h('label', { class: 'setting' }, confirm, ' Confirm ending turn with idle units'),
       h('label', { class: 'setting' }, autoSel, ' Auto-select the next unit after each action'),
+      toggle('followAI', 'Camera follows enemy moves', () => undefined),
+      toggle('sound', 'Sound effects', applyAudio),
+      toggle('voice', 'Announcer voice', applyAudio),
+      toggle('weather', 'Weather effects', () => (this.renderer.showWeather = this.settings.weather)),
+      toggle('dayNight', 'Day / night cycle', () => (this.renderer.showDayNight = this.settings.dayNight)),
       button('Quit to title', () => {
         storage.autosave(this.state);
         close();
@@ -1157,6 +1560,11 @@ export class GameScreen {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     const r = this.renderer;
     const step = 60;
+    if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z')) {
+      e.preventDefault();
+      this.undo();
+      return;
+    }
     switch (e.key) {
       case 'ArrowLeft':
       case 'a':
@@ -1232,6 +1640,22 @@ export class GameScreen {
       case 'r':
       case 'R':
         this.tryUlt();
+        break;
+      case 'b':
+      case 'B':
+        if (this.mode.kind === 'idle' || this.mode.kind === 'selected') this.openShop();
+        break;
+      case 'x':
+      case 'X':
+        if (this.mode.kind === 'moved') {
+          const m = this.mode;
+          const t = demolishTargets(this.state, { ...m.unit, x: m.dest.x, y: m.dest.y }, m.dest)[0];
+          if (t) void this.commit(m.unit, m.dest, { kind: 'demolish', x: t.x, y: t.y });
+        }
+        break;
+      case 'm':
+      case 'M':
+        this.minimap.parentElement?.classList.toggle('collapsed');
         break;
     }
   }

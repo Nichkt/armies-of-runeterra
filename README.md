@@ -31,6 +31,14 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 - **Capturing:** only your champion can capture structures. If your champion falls, you can summon them again.
 - **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other.
 - **Combat:** damage depends on attack against defense, the attacker's remaining HP, and terrain cover. Defenders strike back if they're in range. Abilities include Flying, Ranged, Magic, Stealth, Undying, Spell Shield, Splash, Lifesteal, Mend, Charge and First Strike.
+- **Turrets fire:** every Turret you own fires once at the start of your turn. It hits the nearest enemy within 2 tiles that it has line of sight to, for 3 damage. Units hidden in brush or by stealth are hit only when adjacent.
+- **Items:** buy up to 3 items for your champion from the Shop (B). The champion must be at or next to a Nexus you own, or dead. Items are kept through death.
+- **Ranks:** units earn XP by fighting and rank up at 3, 7 and 12 XP. Each rank gives +10% attack and +0.5 armour.
+- **Region passives:** each region gives a bonus, for example Piltover +2 income, Zaun poison, Bilgewater bounties and Demacia formations.
+- **Jungle (optional):** neutral camps fight back when attacked. Killing the Drake gives a stacking attack bonus, Baron gives a team buff for 3 turns, and the Rift Herald joins you and can Demolish structures.
+- **Fog of war (optional):** vision is shared within a team, and forests act as brush. Mountains block ranged line of sight except for flyers.
+- **Undo:** Ctrl+Z takes back plain moves that revealed nothing new.
+- **Random maps** and 5 extra themes (including Bandle and Icathia), with weather, a day/night cycle, a minimap, ult splash art, synthesized sound effects and an announcer voice (all toggleable in the menu). A **Tutorial** on the title screen walks through the basics.
 - **Victory:** eliminate every rival, reach the map's VP target, or hold the most VP when the turn limit runs out.
 
 ## Controls
@@ -53,6 +61,10 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | Arrows / A / D, mouse drag | Pan |
 | + / −, mouse wheel | Zoom |
 | Home | Fit the map to the screen |
+| B | Item shop |
+| X | Demolish (Rift Herald) |
+| Ctrl+Z | Undo the last move |
+| M | Toggle the minimap |
 
 Civ-style cues: the selected unit's reachable tiles, the path with the MP left, the attack range from where it stands after moving, a threat view that shows enemy reach, and a combat preview of damage dealt and taken. The top-right controls rotate, zoom and fit the board.
 

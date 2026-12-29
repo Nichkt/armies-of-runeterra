@@ -1,9 +1,12 @@
-import type { GameEvent, GameState, Point } from '../core/types';
+import { rankOf } from '../core/stats';
+import type { GameEvent, GameState, Point, Unit, UnitDef } from '../core/types';
+import { canSee, isConcealed, teamOf, visibleTiles } from '../core/vision';
 import { getDef } from '../data/units';
+import { captureFx, dayTint, dissolveFx, dustFx, REGION_FX, summonFx, Weather } from './ambience';
 import { attackLook, bodyHeight, fxScale, IMPACT_MS, IMPACT_SHAKE, impactFor, impactFx, isMelee, projectileFx, travelTime, type AttackStyle, type Fx } from './attack-fx';
 import { Board, TH, TW } from './iso';
 import { ANCHOR_X, ANCHOR_Y, SPRITE_H, SPRITE_W, spriteVariant, unitSprite } from './sprites';
-import { buildBoard, drawStructure, starfield } from './terrain';
+import { buildBoard, drawStructure, starfield, structureCoreY } from './terrain';
 
 /** Width of one isometric tile in world px. */
 export const TILE = TW;
@@ -22,7 +25,27 @@ interface VisualUnit {
   /** Animation offset in board pixels (lunges, recoil, knockback). */
   ox: number;
   oy: number;
+  flashColor: 'white' | 'red';
+  rank: number;
+  poisoned: boolean;
+  /** Walk cycle phase while moving (steps taken), or -1 at rest. */
+  walk: number;
+  /** Death animations: lean (radians) and how far it has sunk into the ground. */
+  rot: number;
+  sink: number;
 }
+
+type DeathStyle = 'topple' | 'explode' | 'dissolve' | 'burrow' | 'fall';
+
+function deathStyle(def: UnitDef): DeathStyle {
+  if (def.moveType === 'flying') return 'fall';
+  if (def.archetype === 'siege' || (def.archetype === 'tank' && (def.region === 'zaun' || def.region === 'piltover' || def.region === 'bilgewater'))) return 'explode';
+  if (def.region === 'shadow' || def.region === 'icathia' || def.archetype === 'mage') return 'dissolve';
+  if ((def.region === 'neutral' || def.region === 'shurima') && (def.archetype === 'beast' || def.archetype === 'monster')) return 'burrow';
+  return 'topple';
+}
+
+const ROMAN = ['', 'I', 'II', 'III'];
 
 interface Floater {
   x: number;
@@ -30,6 +53,7 @@ interface Floater {
   text: string;
   color: string;
   born: number;
+  size: number;
 }
 
 export interface Highlights {
@@ -104,6 +128,22 @@ export class Renderer {
   /** Board view rotation in 90 degree steps (0-3). */
   private rot = 0;
   private resizeObs: ResizeObserver;
+  /** Team whose fog of war is shown (null = see everything). */
+  private viewerTeam: number | null = null;
+  private vis: Uint8Array | null = null;
+  private seen = new Set<number>();
+  private fogLayer: HTMLCanvasElement | null = null;
+  private fogDirty = true;
+  private backs = new Map<number, boolean>();
+  private camTarget: { x: number; y: number } | null = null;
+  private weather: Weather;
+  /** Cosmetic toggles. */
+  showWeather = true;
+  showDayNight = true;
+  /** Pan the camera to follow animated events (off = only when the player asks). */
+  follow = true;
+  /** Called as each event starts playing (sound effects, splash art). */
+  onEvent: ((e: GameEvent) => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement, state: GameState) {
     this.canvas = canvas;
@@ -112,6 +152,7 @@ export class Renderer {
     const b = buildBoard(state);
     this.layer = b.canvas;
     this.board = b.board;
+    this.weather = new Weather(state.theme);
     this.sync(state);
     this.resizeObs = new ResizeObserver(() => this.resize());
     this.resizeObs.observe(canvas);
@@ -137,8 +178,103 @@ export class Renderer {
       this.layer = b.canvas;
       this.board = b.board;
       this.facing.clear();
+      this.fogDirty = true;
     }
+    this.weather.setTheme(state.theme);
     this.sync(state);
+  }
+
+  /** Shows the board as `team` sees it under fog of war (null = reveal everything). */
+  setViewer(team: number | null): void {
+    if (team === this.viewerTeam) return;
+    this.viewerTeam = team;
+    this.refreshVision();
+  }
+
+  get viewer(): number | null {
+    return this.viewerTeam;
+  }
+
+  /** Recomputes what the viewer can see; call whenever units or structures change. */
+  refreshVision(): void {
+    const s = this.state;
+    const prev = this.vis;
+    this.vis = s.fog && this.viewerTeam !== null ? visibleTiles(s, this.viewerTeam) : null;
+    this.seen.clear();
+    if (this.vis) for (const u of s.units) if (canSee(s, this.viewerTeam!, u, this.vis)) this.seen.add(u.id);
+    if (!prev || !this.vis || prev.length !== this.vis.length || prev.some((v, i) => v !== this.vis![i])) this.fogDirty = true;
+  }
+
+  /** Whether the viewer can currently see this tile (always true without fog). */
+  tileVisible(p: Point): boolean {
+    return !this.vis || !!this.vis[p.y * this.state.width + p.x];
+  }
+
+  private explored(): number[] | null {
+    if (this.viewerTeam === null) return null;
+    return this.state.players.find((p) => p.team === this.viewerTeam && p.kind !== 'jungle')?.explored ?? null;
+  }
+
+  /** Whether the viewer can see this unit (fog of war and brush). */
+  unitVisible(u: Unit): boolean {
+    if (!this.vis || this.viewerTeam === null) return true;
+    if (teamOf(this.state, u.owner) === this.viewerTeam) return true;
+    return this.seen.has(u.id);
+  }
+
+  /** Whether a tile has ever been seen by the viewer. */
+  tileExploredAt(p: Point): boolean {
+    return this.tileExplored(p.x, p.y);
+  }
+
+  private tileExplored(x: number, y: number): boolean {
+    if (!this.vis) return true;
+    const i = y * this.state.width + x;
+    return !!this.vis[i] || !!this.explored()?.[i];
+  }
+
+  private unitShown(v: VisualUnit): boolean {
+    if (!this.vis || this.viewerTeam === null) return true;
+    if (teamOf(this.state, v.owner) === this.viewerTeam) return true;
+    const x = Math.round(v.x);
+    const y = Math.round(v.y);
+    if (!this.vis[y * this.state.width + x]) return false;
+    const u = this.state.units.find((q) => q.id === v.id);
+    if (u && u.x === x && u.y === y && isConcealed(this.state, u)) return this.seen.has(u.id);
+    return true;
+  }
+
+  private buildFog(): void {
+    this.fogDirty = false;
+    if (!this.vis) {
+      this.fogLayer = null;
+      return;
+    }
+    const w = this.layer.width;
+    const h = this.layer.height;
+    const raw = document.createElement('canvas');
+    raw.width = w;
+    raw.height = h;
+    const g = raw.getContext('2d')!;
+    const ex = this.explored();
+    const W = this.state.width;
+    for (let y = 0; y < this.state.height; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        if (this.vis[i]) continue;
+        this.board.tilePath(g, x, y, -0.03);
+        g.fillStyle = ex?.[i] ? 'rgba(10,12,22,0.55)' : 'rgba(6,7,12,0.94)';
+        g.fill();
+      }
+    }
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const o = out.getContext('2d')!;
+    o.filter = 'blur(7px)';
+    o.drawImage(raw, 0, 0);
+    o.filter = 'none';
+    this.fogLayer = out;
   }
 
   get rotation(): number {
@@ -153,6 +289,9 @@ export class Renderer {
     this.layer = b.canvas;
     this.board = b.board;
     this.facing.clear();
+    this.backs.clear();
+    this.fogDirty = true;
+    this.camTarget = null;
     if (mid) {
       const c = this.board.project(mid.gx, mid.gy);
       this.camX = c.x * this.zoom - this.viewW / 2;
@@ -173,9 +312,34 @@ export class Renderer {
     this.state = state;
     this.units.clear();
     for (const u of state.units) {
-      this.units.set(u.id, { id: u.id, defId: u.defId, owner: u.owner, x: u.x, y: u.y, hp: u.hp, acted: u.acted, boss: !!u.boss, alpha: 1, flash: 0, ox: 0, oy: 0 });
+      this.units.set(u.id, this.visual(u, 1, 0));
     }
     for (const id of [...this.facing.keys()]) if (!this.units.has(id)) this.facing.delete(id);
+    for (const id of [...this.backs.keys()]) if (!this.units.has(id)) this.backs.delete(id);
+    this.refreshVision();
+  }
+
+  private visual(u: GameState['units'][number], alpha: number, flash: number): VisualUnit {
+    return {
+      id: u.id,
+      defId: u.defId,
+      owner: u.owner,
+      x: u.x,
+      y: u.y,
+      hp: u.hp,
+      acted: u.acted,
+      boss: !!u.boss,
+      alpha,
+      flash,
+      ox: 0,
+      oy: 0,
+      flashColor: 'white',
+      rank: rankOf(u),
+      poisoned: !!u.poison,
+      walk: -1,
+      rot: 0,
+      sink: 0,
+    };
   }
 
   private resize(): void {
@@ -214,12 +378,14 @@ export class Renderer {
   }
 
   pan(dx: number, dy: number): void {
+    this.camTarget = null;
     this.camX += dx;
     this.camY += dy;
     this.clampCamera();
   }
 
   zoomAt(factor: number, sx: number, sy: number): void {
+    this.camTarget = null;
     const wx = (sx + this.camX) / this.zoom;
     const wy = (sy + this.camY) / this.zoom;
     this.zoom = Math.max(0.3, Math.min(2.5, this.zoom * factor));
@@ -228,17 +394,31 @@ export class Renderer {
     this.clampCamera();
   }
 
-  /** Centre the camera on a tile if it is near or beyond the screen edge. */
-  focus(p: Point): void {
+  /** Glide the camera to a tile if it is near or beyond the screen edge. */
+  focus(p: Point, force = false): void {
     const c = this.board.center(p.x, p.y);
     const sx = c.x * this.zoom - this.camX;
     const sy = c.y * this.zoom - this.camY;
     const m = TW * this.zoom * 1.4;
-    if (sx < m || sy < m || sx > this.viewW - m || sy > this.viewH - m) {
-      this.camX = c.x * this.zoom - this.viewW / 2;
-      this.camY = c.y * this.zoom - this.viewH / 2;
-      this.clampCamera();
+    if (force || sx < m || sy < m || sx > this.viewW - m || sy > this.viewH - m) {
+      this.camTarget = { x: c.x * this.zoom - this.viewW / 2, y: c.y * this.zoom - this.viewH / 2 };
+      if (this.speed === 0) {
+        this.camX = this.camTarget.x;
+        this.camY = this.camTarget.y;
+        this.camTarget = null;
+        this.clampCamera();
+      }
     }
+  }
+
+  /** Stops any camera glide (the player grabbed the camera). */
+  stopGlide(): void {
+    this.camTarget = null;
+  }
+
+  /** Event-driven camera moves: only when following and the spot is visible to the viewer. */
+  private autoFocus(p: Point): void {
+    if (this.follow && this.tileVisible(p)) this.focus(p);
   }
 
   /** Converts a client (mouse) position to a grid tile, or null when outside the map. */
@@ -264,22 +444,127 @@ export class Renderer {
   async play(events: GameEvent[]): Promise<void> {
     for (const e of events) {
       if (this.speed === 0) continue;
+      if (this.hiddenEvent(e)) continue;
+      this.onEvent?.(e);
       await this.playOne(e);
+      if (e.type === 'death' || e.type === 'summon' || e.type === 'respawn' || e.type === 'capture' || e.type === 'demolish') this.refreshVision();
     }
     this.sync();
+  }
+
+  /** Events the viewer cannot see under fog are skipped rather than animated. */
+  private hiddenEvent(e: GameEvent): boolean {
+    if (!this.vis) return false;
+    const shown = (id: number) => {
+      const v = this.units.get(id);
+      return !v || this.unitShown(v);
+    };
+    switch (e.type) {
+      case 'move':
+        return !shown(e.unitId) && !e.path.some((p) => this.tileVisible(p));
+      case 'attack':
+        return !shown(e.unitId) && !shown(e.targetId);
+      case 'damage':
+      case 'heal':
+      case 'poison':
+      case 'undying':
+      case 'rankUp':
+        return !this.tileVisible(e);
+      case 'death':
+        return !this.tileVisible(e);
+      case 'summon':
+      case 'respawn': {
+        const u = this.state.units.find((x) => x.id === e.unitId);
+        return !!u && !this.tileVisible(u) && teamOf(this.state, u.owner) !== this.viewerTeam;
+      }
+      default:
+        return false;
+    }
   }
 
   private ms(base: number): number {
     return base / this.speed;
   }
 
-  private float(x: number, y: number, text: string, color: string): void {
-    this.floaters.push({ x, y, text, color, born: performance.now() });
+  private float(x: number, y: number, text: string, color: string, size = 17): void {
+    this.floaters.push({ x, y, text, color, born: performance.now(), size });
   }
 
   private face(id: number, dx: number, dy: number): void {
     const s = this.board.screenDx(dx, dy);
     if (s !== 0) this.facing.set(id, s > 0 ? 1 : -1);
+    const sy = this.board.project(dx, dy).y - this.board.project(0, 0).y;
+    if (sy < 0) this.backs.set(id, true);
+    else if (sy > 0) this.backs.set(id, false);
+  }
+
+  private async flash(v: VisualUnit, color: 'white' | 'red', ms: number): Promise<void> {
+    v.flashColor = color;
+    await this.tween(this.ms(ms), (t) => (v.flash = 1 - t));
+  }
+
+  private async die(v: VisualUnit): Promise<void> {
+    const def = getDef(v.defId);
+    const c = this.board.center(v.x, v.y);
+    const seed = ++this.fxSeed;
+    const dir = this.facing.get(v.id) ?? 1;
+    switch (deathStyle(def)) {
+      case 'topple':
+        await this.tween(this.ms(480), (t) => {
+          v.rot = -dir * Math.min(1, t * 1.6) ** 2 * 1.3;
+          v.alpha = t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45;
+        });
+        this.spawnFx(dustFx(c, seed), this.ms(400));
+        return;
+      case 'explode':
+        this.spawnFx(impactFx('explode', { x: c.x, y: c.y - bodyHeight(def) * 0.6 }, c, '#ff9a3a', dir, fxScale(def) * 1.3, seed), this.ms(IMPACT_MS.explode));
+        this.shake = Math.max(this.shake, 6);
+        v.flashColor = 'white';
+        await this.tween(this.ms(260), (t) => {
+          v.flash = 1 - t;
+          v.alpha = 1 - t;
+          v.oy = -t * 8;
+        });
+        return;
+      case 'dissolve':
+        this.spawnFx(dissolveFx(c, REGION_FX[def.region], seed), this.ms(700));
+        await this.tween(this.ms(600), (t) => {
+          v.alpha = 1 - t;
+          v.oy = -t * 16;
+        });
+        return;
+      case 'burrow':
+        this.spawnFx(dustFx(c, seed), this.ms(600));
+        await this.tween(this.ms(550), (t) => {
+          v.sink = t * 46;
+          v.alpha = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
+        });
+        return;
+      case 'fall':
+        await this.tween(this.ms(420), (t) => {
+          v.oy = t * t * 16;
+          v.rot = -dir * t * 0.7;
+        });
+        this.spawnFx(dustFx(c, seed), this.ms(400));
+        this.shake = Math.max(this.shake, 2);
+        await this.tween(this.ms(220), (t) => (v.alpha = 1 - t));
+        return;
+    }
+  }
+
+  private async appear(unitId: number): Promise<void> {
+    const u = this.state.units.find((x) => x.id === unitId);
+    if (!u) return;
+    const v = this.visual(u, 0, 1);
+    this.units.set(u.id, v);
+    this.autoFocus(u);
+    const def = getDef(u.defId);
+    this.spawnFx(summonFx(this.board.center(u.x, u.y), def.region, ++this.fxSeed), this.ms(700));
+    await this.tween(this.ms(380), (t) => {
+      v.alpha = t;
+      v.flash = 1 - t;
+      v.oy = -(1 - t) * 10;
+    });
   }
 
   private async playOne(e: GameEvent): Promise<void> {
@@ -287,7 +572,7 @@ export class Renderer {
       case 'move': {
         const v = this.units.get(e.unitId);
         if (!v || e.path.length < 2) return;
-        this.focus(e.path[e.path.length - 1]);
+        this.autoFocus(e.path[e.path.length - 1]);
         const teleport = e.path.length === 2 && Math.abs(e.path[0].x - e.path[1].x) + Math.abs(e.path[0].y - e.path[1].y) > 1;
         if (teleport) {
           this.face(v.id, e.path[1].x - e.path[0].x, e.path[1].y - e.path[0].y);
@@ -297,7 +582,7 @@ export class Renderer {
           await this.tween(this.ms(200), (t) => (v.alpha = t));
           return;
         }
-        const step = this.ms(110);
+        const step = this.ms(getDef(v.defId).archetype === 'cavalry' ? 95 : 120);
         for (let i = 1; i < e.path.length; i++) {
           const a = e.path[i - 1];
           const b = e.path[i];
@@ -305,8 +590,10 @@ export class Renderer {
           await this.tween(step, (t) => {
             v.x = a.x + (b.x - a.x) * t;
             v.y = a.y + (b.y - a.y) * t;
+            v.walk = i - 1 + t;
           });
         }
+        v.walk = -1;
         return;
       }
       case 'attack':
@@ -314,13 +601,67 @@ export class Renderer {
         return;
       case 'damage': {
         const v = this.units.get(e.unitId);
-        this.float(e.x, e.y, `-${e.amount}`, '#ff6b6b');
+        this.float(e.x, e.y, `-${e.amount}`, e.amount >= 6 ? '#ffb02e' : '#ff6b6b', Math.min(30, 14 + e.amount * 1.7));
+        if (e.amount >= 6) this.shake = Math.max(this.shake, 2.5);
         if (v) {
           v.hp = Math.max(0, v.hp - e.amount);
-          await this.tween(this.ms(260), (t) => (v.flash = 1 - t));
+          await this.flash(v, 'red', 280);
         } else await sleep(this.ms(200));
         return;
       }
+      case 'poison': {
+        const v = this.units.get(e.unitId);
+        this.float(e.x, e.y, `-${e.amount} \u2623`, '#9eff3a', 15);
+        if (v) {
+          v.hp = Math.max(0, v.hp - e.amount);
+          await this.flash(v, 'red', 200);
+        }
+        return;
+      }
+      case 'turret': {
+        const board = this.board;
+        const sc = board.center(e.x, e.y);
+        const a = { x: sc.x, y: sc.y - structureCoreY('village') };
+        const tv = this.units.get(e.targetId);
+        const tc = board.center(e.to.x, e.to.y);
+        const b = { x: tc.x, y: tc.y - (tv ? bodyHeight(getDef(tv.defId)) * 0.8 : 20) };
+        const col = this.state.players[e.owner]?.color ?? '#ffd76a';
+        this.autoFocus(e.to);
+        const seed = ++this.fxSeed;
+        const dur = this.ms(travelTime('beam', a, b) + 120);
+        this.spawnFx(projectileFx('beam', a, b, col, 1.2, seed), dur);
+        await sleep(dur * 0.6);
+        this.spawnFx(impactFx('spark', b, tc, col, 1, 1.1, seed), this.ms(IMPACT_MS.spark));
+        this.shake = Math.max(this.shake, 2);
+        await sleep(this.ms(60));
+        return;
+      }
+      case 'rankUp': {
+        const v = this.units.get(e.unitId);
+        if (v) v.rank = e.rank;
+        this.float(e.x, e.y, `\u25B2 RANK ${ROMAN[e.rank] ?? e.rank}`, '#ffd76a', 15);
+        const c = this.board.center(e.x, e.y);
+        this.spawnFx(summonFx(c, 'demacia', ++this.fxSeed), this.ms(600));
+        await sleep(this.ms(260));
+        return;
+      }
+      case 'bounty':
+        this.float(e.x, e.y, `+${e.gold} gold`, '#ffd24a', 15);
+        await sleep(this.ms(160));
+        return;
+      case 'demolish': {
+        const c = this.board.center(e.x, e.y);
+        this.autoFocus(e);
+        this.spawnFx(impactFx('explode', { x: c.x, y: c.y - 30 }, c, '#c44aff', 1, 2, ++this.fxSeed), this.ms(IMPACT_MS.explode * 1.4));
+        this.spawnFx(dustFx(c, this.fxSeed, '#a090b0'), this.ms(700));
+        this.shake = Math.max(this.shake, 8);
+        this.float(e.x, e.y, 'DEMOLISHED!', '#e0a0ff', 18);
+        await sleep(this.ms(420));
+        return;
+      }
+      case 'respawn':
+        await this.appear(e.unitId);
+        return;
       case 'heal': {
         const v = this.units.get(e.unitId);
         if (v) v.hp = Math.min(10, v.hp + e.amount);
@@ -338,28 +679,22 @@ export class Renderer {
       case 'death': {
         const v = this.units.get(e.unitId);
         if (!v) return;
-        await this.tween(this.ms(350), (t) => (v.alpha = 1 - t));
+        await this.die(v);
         this.units.delete(e.unitId);
         return;
       }
-      case 'summon': {
-        const u = this.state.units.find((x) => x.id === e.unitId);
-        if (!u) return;
-        const v: VisualUnit = { id: u.id, defId: u.defId, owner: u.owner, x: u.x, y: u.y, hp: u.hp, acted: u.acted, boss: !!u.boss, alpha: 0, flash: 1, ox: 0, oy: 0 };
-        this.units.set(u.id, v);
-        this.focus(u);
-        await this.tween(this.ms(300), (t) => {
-          v.alpha = t;
-          v.flash = 1 - t;
-        });
+      case 'summon':
+        await this.appear(e.unitId);
+        return;
+      case 'capture': {
+        const col = this.state.players[e.owner]?.color ?? '#c8aa6e';
+        this.spawnFx(captureFx(this.board.center(e.x, e.y), col), this.ms(900));
+        this.float(e.x, e.y, e.kind === 'village' ? (e.prev !== null ? 'Turret destroyed!' : 'Turret taken!') : e.kind === 'hexgate' ? 'Inhibitor taken!' : 'Nexus taken!', '#c8aa6e');
+        await sleep(this.ms(320));
         return;
       }
-      case 'capture':
-        this.float(e.x, e.y, e.kind === 'village' ? (e.prev !== null ? 'Turret destroyed!' : 'Turret taken!') : e.kind === 'hexgate' ? 'Inhibitor taken!' : 'Nexus taken!', '#c8aa6e');
-        await sleep(this.ms(250));
-        return;
       case 'ult': {
-        this.focus(e);
+        this.autoFocus(e);
         this.float(e.x, e.y, e.name.toUpperCase() + '!', '#ffd76a');
         const dur = this.ms(650);
         this.ultFx = { tiles: e.area, start: performance.now(), dur };
@@ -483,6 +818,15 @@ export class Renderer {
     const { ctx, state, board } = this;
     const now = performance.now();
     const t = now / 1000;
+    if (this.camTarget) {
+      const bx = this.camX;
+      const by = this.camY;
+      this.camX += (this.camTarget.x - this.camX) * 0.16;
+      this.camY += (this.camTarget.y - this.camY) * 0.16;
+      this.clampCamera();
+      if (Math.abs(this.camX - bx) + Math.abs(this.camY - by) < 0.4) this.camTarget = null;
+    }
+    if (this.fogDirty) this.buildFog();
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.background();
     ctx.save();
@@ -494,6 +838,7 @@ export class Renderer {
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.layer, 0, 0);
+    if (this.fogLayer) ctx.drawImage(this.fogLayer, 0, 0);
 
     const w = state.width;
     const h = this.highlights;
@@ -612,7 +957,8 @@ export class Renderer {
     if (h.selected) this.cursor(h.selected, '#ffd700', t);
 
     // Team bases under every unit.
-    for (const v of this.units.values()) {
+    const shown = [...this.units.values()].filter((v) => this.unitShown(v));
+    for (const v of shown) {
       const c = board.center(v.x, v.y);
       const col = state.players[v.owner]?.color ?? '#888';
       ctx.save();
@@ -640,17 +986,21 @@ export class Renderer {
     type Item = { depth: number; draw: () => void };
     const items: Item[] = [];
     for (const s of state.structures) {
+      if (!this.tileExplored(s.x, s.y)) continue;
+      const dim = !this.tileVisible(s);
       items.push({
         depth: board.center(s.x, s.y).y,
         draw: () => {
           const c = board.center(s.x, s.y);
+          if (dim) ctx.filter = 'brightness(0.5) saturate(0.6)';
           drawStructure(ctx, s.kind, s.owner === null ? null : state.players[s.owner].color, c.x, c.y, t, state.theme);
+          if (dim) ctx.filter = 'none';
         },
       });
     }
     const cx = state.width / 2;
     const cy = state.height / 2;
-    for (const v of this.units.values()) {
+    for (const v of shown) {
       items.push({ depth: board.center(v.x, v.y).y + 0.6 * (TH / 2), draw: () => this.drawUnit(v, t, cx, cy) });
     }
     items.sort((a, b) => a.depth - b.depth);
@@ -707,6 +1057,7 @@ export class Renderer {
     for (const f of this.floaters) {
       const age = (now - f.born) / 1100;
       const c = board.center(f.x, f.y);
+      ctx.font = `bold ${Math.round(f.size * (age < 0.12 ? 1 + (0.12 - age) * 3 : 1))}px Georgia, serif`;
       ctx.globalAlpha = Math.min(1, 2 - age * 2);
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = '#000';
@@ -717,6 +1068,14 @@ export class Renderer {
     }
     ctx.globalAlpha = 1;
     ctx.restore();
+    if (this.showDayNight) {
+      const tint = dayTint(state.round);
+      if (tint) {
+        ctx.fillStyle = tint.color;
+        ctx.fillRect(0, 0, this.viewW, this.viewH);
+      }
+    }
+    if (this.showWeather) this.weather.draw(ctx, this.viewW, this.viewH, now);
   }
 
   private drawUnit(v: VisualUnit, t: number, cx: number, cy: number): void {
@@ -744,15 +1103,68 @@ export class Renderer {
       ctx.restore();
     }
     const acted = v.acted && v.owner === state.current;
-    const img = acted ? spriteVariant(def, col, 'gray') : unitSprite(def, col);
-    ctx.translate(c.x + v.ox, c.y + 2 - lift + v.oy);
-    ctx.scale(dir, 1);
+    const back = this.backs.get(v.id) ?? false;
+    const img = acted ? spriteVariant(def, col, 'gray', back) : unitSprite(def, col, back);
+    // Walk cycle (a gallop for mounts), idle breathing, and death lean/sink.
+    let bob = 0;
+    let tilt = 0;
+    if (v.walk >= 0 && !flies) {
+      const gallop = def.archetype === 'cavalry' || def.archetype === 'beast';
+      bob = Math.abs(Math.sin(v.walk * Math.PI)) * (gallop ? 5 : 3);
+      tilt = Math.sin(v.walk * Math.PI * 2) * (gallop ? 0.09 : 0.05);
+    } else if (v.walk >= 0) tilt = 0.12;
+    const breathe = v.walk < 0 && v.alpha === 1 ? 1 + Math.sin(t * 2.1 + v.id * 1.7) * 0.014 : 1;
+    ctx.translate(c.x + v.ox, c.y + 2 - lift + v.oy - bob);
+    if (v.sink) {
+      ctx.beginPath();
+      ctx.rect(-SPRITE_W, -SPRITE_H * 2, SPRITE_W * 2, SPRITE_H * 2);
+      ctx.clip();
+      ctx.translate(0, v.sink);
+    }
+    ctx.rotate(v.rot + tilt * dir);
+    ctx.scale(dir, breathe);
     ctx.drawImage(img, -ANCHOR_X, -ANCHOR_Y, SPRITE_W, SPRITE_H);
     if (v.flash > 0) {
-      ctx.globalAlpha = v.alpha * v.flash;
-      ctx.drawImage(spriteVariant(def, col, 'white'), -ANCHOR_X, -ANCHOR_Y, SPRITE_W, SPRITE_H);
+      ctx.globalAlpha = v.alpha * v.flash * (v.flashColor === 'red' ? 0.7 : 1);
+      ctx.drawImage(spriteVariant(def, col, v.flashColor, back), -ANCHOR_X, -ANCHOR_Y, SPRITE_W, SPRITE_H);
     }
     ctx.restore();
+    if (v.rank > 0 && v.alpha > 0.5) {
+      ctx.save();
+      ctx.fillStyle = '#ffd24a';
+      ctx.strokeStyle = '#2a1a00';
+      ctx.lineWidth = 1;
+      for (let i = 0; i < v.rank; i++) {
+        const x = c.x - 17;
+        const y = c.y - 2 - i * 4.5;
+        ctx.beginPath();
+        ctx.moveTo(x - 5, y - 2);
+        ctx.lineTo(x, y + 1.5);
+        ctx.lineTo(x + 5, y - 2);
+        ctx.lineTo(x + 5, y + 0.5);
+        ctx.lineTo(x, y + 4);
+        ctx.lineTo(x - 5, y + 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (v.poisoned && v.alpha > 0.5) {
+      ctx.save();
+      ctx.fillStyle = '#9eff3a';
+      ctx.strokeStyle = '#1a3000';
+      ctx.lineWidth = 1;
+      const x = c.x + 15;
+      const y = c.y - 18 + Math.sin(t * 3 + v.id) * 1.5;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 5);
+      ctx.quadraticCurveTo(x + 4, y, x, y + 3);
+      ctx.quadraticCurveTo(x - 4, y, x, y - 5);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
     const hp = Math.round(v.hp);
     if (hp < 10) {
       const bx = c.x + 15;

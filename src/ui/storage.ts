@@ -13,6 +13,18 @@ export interface Settings {
   autoSelect: boolean;
   /** Board view rotation in quarter turns (0-3). */
   rotation: number;
+  /** Synthesized sound effects. */
+  sound: boolean;
+  /** Announcer voice (speech synthesis) for banners. */
+  voice: boolean;
+  /** Ambient weather particles. */
+  weather: boolean;
+  /** Cosmetic day/night cycle. */
+  dayNight: boolean;
+  /** Camera follows AI moves. */
+  followAI: boolean;
+  /** The tutorial has been offered/finished. */
+  tutorialDone: boolean;
 }
 
 function read(key: string): string | null {
@@ -67,7 +79,7 @@ export const storage = {
   },
   resetCampaign: () => write(CAMPAIGN, null),
   settings(): Settings {
-    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0 };
+    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, sound: true, voice: true, weather: true, dayNight: true, followAI: true, tutorialDone: false };
     try {
       return { ...d, ...JSON.parse(read(SETTINGS) ?? '{}') };
     } catch {

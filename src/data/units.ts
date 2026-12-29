@@ -165,7 +165,7 @@ const NEUTRAL = roster('neutral', [
   [3, 'Scuttle Crab', 'scout', 'A river crustacean that is harmless but very hard to crack.', { statTier: 3, shape: 'crab', moveType: 'amphibious', def: 3 }],
   [4, 'Krug', 'tank', 'A living rock that splits into smaller rocks.', { statTier: 5, shape: 'golem' }],
   [5, 'Gromp', 'monster', 'A giant toad. It just wants to be left alone.', { statTier: 6, shape: 'blob', abilities: ['regenerate'] }],
-  [7, 'Rift Herald', 'monster', 'A Void-touched beast that charges straight through walls.', { statTier: 9, shape: 'bug', abilities: ['charge', 'pierce'] }],
+  [7, 'Rift Herald', 'monster', 'A Void-touched beast that charges straight through walls.', { statTier: 9, shape: 'bug', abilities: ['charge', 'pierce', 'demolish'] }],
   [9, 'Elemental Drake', 'titan', 'A drake infused with raw elemental power.', { statTier: 11, shape: 'dragon', moveType: 'flying' }],
   [11, 'Baron Nashor', 'titan', 'A colossal Void serpent and the most powerful creature on the field.', { statTier: 13, shape: 'serpent', abilities: ['splash', 'magic'], cost: 300 }],
 ]);
@@ -211,4 +211,5 @@ export const ABILITY_INFO: Record<Ability, { name: string; text: string }> = {
   magic: { name: 'Magic', text: 'Ignores terrain cover.' },
   pierce: { name: 'Pierce', text: 'Ignores half of the target’s armour.' },
   siege: { name: 'Siege', text: 'Cannot attack after moving in the same turn.' },
+  demolish: { name: 'Demolish', text: 'Can smash an adjacent enemy Turret or Inhibitor back to neutral. The Herald is spent.' },
 };

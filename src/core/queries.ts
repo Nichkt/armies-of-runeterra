@@ -1,12 +1,16 @@
 import { REGION_UNITS, getDef } from '../data/units';
 import { REGIONS } from '../data/regions';
 import { moveCost } from '../data/terrain';
+import { hasAbility, unitStats } from './stats';
+import { canSee, hasLineOfSight, visibleTiles, visionRadius } from './vision';
+import { ITEM_BY_ID, MAX_ITEMS } from '../data/items';
 import type { GameState, Player, PlayableRegionId, Point, Structure, TerrainId, Unit, UnitDef } from './types';
 
 export const INCOME = { nexus: 20, village: 10, hexgate: 15 } as const;
 export const VP_YIELD = { nexus: 50, village: 25, hexgate: 75 } as const;
 export const MAX_HP = 10;
 export const ALLEGIANCE_PER_LEVEL = 4;
+export const PILTOVER_BONUS = 2;
 
 export function idx(state: GameState, x: number, y: number): number {
   return y * state.width + x;
@@ -38,6 +42,15 @@ export function dist(a: Point, b: Point): number {
 
 export function isEnemy(state: GameState, a: number, b: number): boolean {
   return state.players[a].team !== state.players[b].team;
+}
+
+export function isJungle(state: GameState, player: number): boolean {
+  return state.players[player]?.kind === 'jungle';
+}
+
+/** Every player except the neutral Jungle. */
+export function summoners(state: GameState): Player[] {
+  return state.players.filter((p) => p.kind !== 'jungle');
 }
 
 export function currentPlayer(state: GameState): Player {
@@ -97,33 +110,67 @@ export function summonTiles(state: GameState, playerId: number, def: UnitDef): P
   return out;
 }
 
-export function canTarget(state: GameState, attacker: Unit, from: Point, target: Unit): boolean {
-  const a = getDef(attacker.defId);
-  const t = getDef(target.defId);
+/**
+ * Whether `attacker` standing at `from` may strike `target`: range, stealth, mountains blocking the
+ * line of fire, and (with fog of war) whether its team can see the target. `vis` caches visibleTiles.
+ */
+export function canTarget(state: GameState, attacker: Unit, from: Point, target: Unit, vis?: Uint8Array): boolean {
   if (!isEnemy(state, attacker.owner, target.owner)) return false;
+  const a = unitStats(state, attacker);
   const d = dist(from, target);
   if (d < a.minRange || d > a.maxRange) return false;
-  if (t.abilities.includes('stealth') && d > 1) return false;
+  if (hasAbility(state, target, 'stealth') && d > 1) return false;
+  if (!hasLineOfSight(state, from, target, a.moveType === 'flying')) return false;
+  if (state.fog) {
+    const team = state.players[attacker.owner].team;
+    if (!canSee(state, team, target, vis ?? visibleTiles(state, team), { at: from, r: visionRadius(state, attacker, from) })) return false;
+  }
   return true;
 }
 
-export function attackTargets(state: GameState, unit: Unit, from: Point, moved: boolean): Unit[] {
-  const def = getDef(unit.defId);
-  if (moved && def.abilities.includes('siege')) return [];
-  return state.units.filter((t) => t.id !== unit.id && canTarget(state, unit, from, t));
+export function attackTargets(state: GameState, unit: Unit, from: Point, moved: boolean, vis?: Uint8Array): Unit[] {
+  if (moved && hasAbility(state, unit, 'siege')) return [];
+  const v = state.fog ? (vis ?? visibleTiles(state, state.players[unit.owner].team)) : undefined;
+  return state.units.filter((t) => t.id !== unit.id && canTarget(state, unit, from, t, v));
 }
 
 export function healTargets(state: GameState, unit: Unit, from: Point): Unit[] {
-  const def = getDef(unit.defId);
-  if (!def.abilities.includes('heal')) return [];
+  if (!hasAbility(state, unit, 'heal')) return [];
+  const range = Math.max(1, unitStats(state, unit).maxRange);
   return state.units.filter(
-    (t) => t.id !== unit.id && !isEnemy(state, unit.owner, t.owner) && t.hp < MAX_HP && dist(from, t) >= 1 && dist(from, t) <= Math.max(1, def.maxRange),
+    (t) => t.id !== unit.id && !isEnemy(state, unit.owner, t.owner) && t.hp < MAX_HP && dist(from, t) >= 1 && dist(from, t) <= range,
   );
 }
 
+/** Enemy Turrets/Inhibitors a Rift Herald at `from` can smash (adjacent or underfoot). */
+export function demolishTargets(state: GameState, unit: Unit, from: Point): Structure[] {
+  if (!hasAbility(state, unit, 'demolish')) return [];
+  return state.structures.filter((s) => s.kind !== 'nexus' && s.owner !== null && isEnemy(state, unit.owner, s.owner) && dist(from, s) <= 1);
+}
+
+/** A summoner can shop while their champion stands on or next to an owned Nexus, or while it is dead. */
+export function canShop(state: GameState, playerId: number): boolean {
+  const p = state.players[playerId];
+  const champ = state.units.find((u) => u.owner === playerId && u.defId === p.champion);
+  if (!champ) return ownNexuses(state, playerId).length > 0;
+  return ownNexuses(state, playerId).some((n) => dist(n, champ) <= 1);
+}
+
+/** Why an item can't be bought right now, or null. */
+export function buyBlocker(state: GameState, playerId: number, itemId: string): string | null {
+  const p = state.players[playerId];
+  const it = ITEM_BY_ID[itemId];
+  if (!it) return 'No such item.';
+  const items = p.items ?? [];
+  if (items.includes(itemId)) return 'Already owned.';
+  if (items.length >= MAX_ITEMS) return `Your champion can carry only ${MAX_ITEMS} items.`;
+  if (p.mana < it.cost) return 'Not enough gold.';
+  if (!canShop(state, playerId)) return 'Your champion must be at your Nexus to shop.';
+  return null;
+}
+
 export function canCaptureAt(state: GameState, unit: Unit, at: Point): boolean {
-  const def = getDef(unit.defId);
-  if (!def.abilities.includes('capture')) return false;
+  if (!getDef(unit.defId).abilities.includes('capture')) return false;
   const s = structureAt(state, at.x, at.y);
   if (!s) return false;
   return s.owner === null || isEnemy(state, unit.owner, s.owner);
@@ -137,7 +184,11 @@ export function ultReady(unit: Unit): boolean {
 export function ultTargets(state: GameState, unit: Unit, from: Point): Unit[] {
   const u = getDef(unit.defId).ult;
   if (!u || !ultReady(unit) || u.kind === 'quake' || u.kind === 'mend') return [];
-  return state.units.filter((t) => isEnemy(state, unit.owner, t.owner) && dist(from, t) >= 1 && dist(from, t) <= u.range);
+  const team = state.players[unit.owner].team;
+  const vis = state.fog ? visibleTiles(state, team) : undefined;
+  return state.units.filter(
+    (t) => isEnemy(state, unit.owner, t.owner) && dist(from, t) >= 1 && dist(from, t) <= u.range && (!vis || canSee(state, team, t, vis, { at: from, r: visionRadius(state, unit, from) })),
+  );
 }
 
 /** Tiles affected by an ultimate cast from `from` (at `target` for targeted kinds). */
@@ -179,10 +230,11 @@ export function isContested(state: GameState, s: Structure): boolean {
 export function incomeFor(state: GameState, playerId: number): { mana: number; vp: number } {
   let mana = 0;
   let vp = 0;
+  const hextech = state.players[playerId]?.regions.includes('piltover') ? PILTOVER_BONUS : 0;
   for (const s of state.structures) {
     if (s.owner !== playerId) continue;
     const half = isContested(state, s);
-    mana += half ? Math.floor(INCOME[s.kind] / 2) : INCOME[s.kind];
+    mana += (half ? Math.floor(INCOME[s.kind] / 2) : INCOME[s.kind]) + hextech;
     vp += half ? Math.floor(VP_YIELD[s.kind] / 2) : VP_YIELD[s.kind];
   }
   return { mana, vp };

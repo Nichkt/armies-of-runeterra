@@ -1,14 +1,20 @@
-import { MAP_BY_ID, parseMap } from '../data/maps';
+import { MAP_BY_ID, parseMap, type MapDef } from '../data/maps';
+import { ITEM_BY_ID } from '../data/items';
 import { PLAYER_COLORS, REGIONS, rivalPenalty } from '../data/regions';
 import { CHAMPIONS, defaultChampion } from '../data/champions';
 import { getDef, UNIT_BY_ID } from '../data/units';
-import { resolveAttack, resolveUlt } from './combat';
+import { resolveAttack, resolveUlt, turretVolley } from './combat';
+import { JUNGLE_COLOR, jungleRound, planCamps, spawnCampUnit } from './jungle';
+import { unitStats } from './stats';
+import { TURRET_DAMAGE, TURRET_RANGE, updateExplored } from './vision';
 import { pathTo } from './pathfinding';
 import {
   ALLEGIANCE_PER_LEVEL,
   allegianceLevel,
   attackTargets,
+  buyBlocker,
   canCaptureAt,
+  demolishTargets,
   canStand,
   currentPlayer,
   dist,
@@ -70,6 +76,12 @@ export interface GameSetup {
   /** Players who begin holding the Nexus nearest their start, however far. Every player with a champion already gets a nearby one. */
   startWithNexus?: number[];
   theme?: MapTheme;
+  /** Fog of war. */
+  fog?: boolean;
+  /** Neutral jungle camps (Baron, Drake, Herald and small camps). */
+  jungle?: boolean;
+  /** Play on this map instead of looking up mapId (random maps). */
+  map?: MapDef;
 }
 
 function validChampion(id: string | undefined): string | undefined {
@@ -77,7 +89,7 @@ function validChampion(id: string | undefined): string | undefined {
 }
 
 export function createGame(setup: GameSetup): GameState {
-  const map = MAP_BY_ID[setup.mapId];
+  const map = setup.map ?? MAP_BY_ID[setup.mapId];
   if (!map) throw new Error(`Unknown map ${setup.mapId}`);
   if (setup.players.length < 2 || setup.players.length > map.maxPlayers) throw new Error(`This map supports 2-${map.maxPlayers} players`);
   const parsed = parseMap(map.rows);
@@ -118,6 +130,7 @@ export function createGame(setup: GameSetup): GameState {
     winners: [],
     winReason: '',
     log: [],
+    ...(setup.fog ? { fog: true } : {}),
   };
   for (const e of setup.extraStructures ?? []) {
     state.structures = state.structures.filter((s) => s.x !== e.x || s.y !== e.y);
@@ -161,7 +174,27 @@ export function createGame(setup: GameSetup): GameState {
       if (army.boss && i === 0) unit.boss = true;
     });
   }
+  if (setup.jungle) {
+    state.players.push({
+      id: state.players.length,
+      name: 'The Jungle',
+      color: JUNGLE_COLOR,
+      kind: 'jungle',
+      aiLevel: 'normal',
+      team: -1,
+      regions: [],
+      champion: '',
+      mana: 0,
+      vp: 0,
+      allegiance: {},
+      alive: true,
+    });
+    const starts = setup.players.map((_, i) => parsed.starts[map.startOrder[i]]).filter(Boolean);
+    state.camps = planCamps(state, starts);
+    for (const c of state.camps) spawnCampUnit(state, c);
+  }
   log(state, `The battle for ${map.name} begins!`);
+  updateExplored(state);
   beginTurn(state);
   return state;
 }
@@ -199,15 +232,18 @@ export function beginTurn(state: GameState): GameEvent[] {
   const inc = incomeFor(state, p.id);
   p.mana += inc.mana;
   p.vp += inc.vp;
+  if (p.baron) {
+    p.baron -= 1;
+    if (!p.baron) log(state, `${p.name}'s Hand of Baron fades.`);
+  }
   for (const u of state.units) {
     if (u.owner !== p.id) continue;
     u.acted = false;
     if (u.ultCd) u.ultCd -= 1;
     const def = getDef(u.defId);
-    let heal = 0;
+    let heal = unitStats(state, u).regen;
     const s = structureAt(state, u.x, u.y);
     if (s && s.owner === p.id) heal += HEAL_ON_STRUCTURE;
-    if (def.abilities.includes('regenerate')) heal += REGEN;
     heal = Math.min(heal, MAX_HP - u.hp);
     if (heal > 0) {
       u.hp += heal;
@@ -217,8 +253,18 @@ export function beginTurn(state: GameState): GameEvent[] {
       u.hp -= 1;
       events.push({ type: 'damage', unitId: u.id, amount: 1, x: u.x, y: u.y });
     }
+    if (u.poison) {
+      u.poison -= 1;
+      if (u.hp > 1) {
+        u.hp -= 1;
+        events.push({ type: 'poison', unitId: u.id, amount: 1, x: u.x, y: u.y });
+      }
+    }
   }
+  // Captured Turrets fire once per turn, after healing.
+  turretVolley(state, p.id, events, TURRET_RANGE, TURRET_DAMAGE);
   events.unshift({ type: 'turn', player: p.id, round: state.round });
+  updateExplored(state, p.team);
   checkVictory(state, events);
   return events;
 }
@@ -231,12 +277,30 @@ export function applyCommand(state: GameState, cmd: Command): CommandResult {
   if (state.status !== 'playing') return fail('The game is over.');
   switch (cmd.type) {
     case 'unit':
-      return unitCommand(state, cmd);
+      return withFog(state, unitCommand(state, cmd));
     case 'summon':
-      return summonCommand(state, cmd.at, cmd.defId);
+      return withFog(state, summonCommand(state, cmd.at, cmd.defId));
+    case 'buy':
+      return buyCommand(state, cmd.item);
     case 'endTurn':
       return { ok: true, events: endTurn(state) };
   }
+}
+
+function withFog(state: GameState, r: CommandResult): CommandResult {
+  if (r.ok) updateExplored(state, currentPlayer(state).team);
+  return r;
+}
+
+export function buyCommand(state: GameState, itemId: string): CommandResult {
+  const p = currentPlayer(state);
+  const blocked = buyBlocker(state, p.id, itemId);
+  if (blocked) return fail(blocked);
+  const it = ITEM_BY_ID[itemId];
+  p.mana -= it.cost;
+  p.items = [...(p.items ?? []), itemId];
+  log(state, `${p.name} buys ${it.name}.`);
+  return { ok: true, events: [{ type: 'buy', player: p.id, item: itemId }] };
 }
 
 function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>): CommandResult {
@@ -262,6 +326,9 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
   } else if (action.kind === 'heal') {
     const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
     if (!healTargets(state, ghost, cmd.dest).some((t) => t.id === action.target)) return fail('Cannot mend that unit.');
+  } else if (action.kind === 'demolish') {
+    const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
+    if (!demolishTargets(state, ghost, cmd.dest).some((s) => s.x === action.x && s.y === action.y)) return fail('Nothing to demolish there.');
   } else if (action.kind === 'ult') {
     if (!def.ult) return fail('This unit has no ultimate.');
     if (!ultReady(unit)) return fail(`${def.ult.name} is on cooldown.`);
@@ -296,6 +363,14 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
     t.hp += amount;
     events.push({ type: 'heal', unitId: t.id, amount, x: t.x, y: t.y });
     log(state, `${def.name} mends ${getDef(t.defId).name}.`);
+  } else if (action.kind === 'demolish') {
+    const s = structureAt(state, action.x, action.y)!;
+    const prev = s.owner;
+    s.owner = null;
+    events.push({ type: 'demolish', x: s.x, y: s.y, prev, kind: s.kind, unitId: unit.id });
+    events.push({ type: 'death', unitId: unit.id, x: unit.x, y: unit.y, defId: unit.defId, owner: unit.owner, by: null, byUnit: null });
+    state.units = state.units.filter((u) => u.id !== unit.id);
+    log(state, `${state.players[unit.owner].name}'s Rift Herald demolishes ${prev !== null ? `${state.players[prev].name}'s ` : 'a '}${s.kind === 'village' ? 'Turret' : 'Inhibitor'}!`);
   } else if (action.kind === 'ult') {
     const target = action.target === undefined ? undefined : unitById(state, action.target);
     events.push(...resolveUlt(state, unit, target, ultArea(state, unit, unit, target)));
@@ -338,7 +413,7 @@ export function endTurn(state: GameState): GameEvent[] {
   let next = state.current;
   for (let i = 0; i < n; i++) {
     next = (next + 1) % n;
-    if (state.players[next].alive) break;
+    if (state.players[next].alive && state.players[next].kind !== 'jungle') break;
   }
   if (next <= state.current) {
     state.round += 1;
@@ -350,6 +425,7 @@ export function endTurn(state: GameState): GameEvent[] {
       endGame(state, teamPlayers(state, 0), `Held out for ${state.objective.rounds} rounds.`, events);
       return events;
     }
+    jungleRound(state, events);
   }
   state.current = next;
   events.push(...beginTurn(state));
@@ -374,10 +450,10 @@ function endGame(state: GameState, winners: number[], reason: string, events: Ga
 
 function finishOnTurnLimit(state: GameState, events: GameEvent[]): void {
   if (state.objective.kind !== 'standard') {
-    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive).map((p) => p.id), 'Time ran out before the objective was met.', events);
+    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive && p.kind !== 'jungle').map((p) => p.id), 'Time ran out before the objective was met.', events);
     return;
   }
-  const alive = state.players.filter((p) => p.alive);
+  const alive = state.players.filter((p) => p.alive && p.kind !== 'jungle');
   const best = Math.max(...alive.map((p) => p.vp));
   const winners = alive.filter((p) => p.vp === best).map((p) => p.id);
   endGame(state, winners, `Turn limit reached. ${winners.map((w) => state.players[w].name).join(' & ')} led with ${best} VP.`, events);
@@ -387,7 +463,7 @@ function finishOnTurnLimit(state: GameState, events: GameEvent[]): void {
 export function checkVictory(state: GameState, events: GameEvent[]): void {
   if (state.status !== 'playing') return;
   for (const p of state.players) {
-    if (!p.alive) continue;
+    if (!p.alive || p.kind === 'jungle') continue;
     const hasUnits = state.units.some((u) => u.owner === p.id);
     const hasNexus = state.structures.some((s) => s.kind === 'nexus' && s.owner === p.id);
     if (!hasUnits && !hasNexus) {
@@ -397,7 +473,7 @@ export function checkVictory(state: GameState, events: GameEvent[]): void {
       log(state, `${p.name} has been eliminated.`);
     }
   }
-  const teams = new Set(state.players.filter((p) => p.alive).map((p) => p.team));
+  const teams = new Set(state.players.filter((p) => p.alive && p.kind !== 'jungle').map((p) => p.team));
   if (teams.size <= 1) {
     const team = [...teams][0];
     endGame(state, team === undefined ? [] : teamPlayers(state, team), 'All rivals have been defeated.', events);
@@ -405,10 +481,10 @@ export function checkVictory(state: GameState, events: GameEvent[]): void {
   }
   const obj = state.objective;
   if (obj.kind === 'standard') {
-    const winner = state.players.find((p) => p.alive && p.vp >= state.vpTarget);
+    const winner = state.players.find((p) => p.alive && p.kind !== 'jungle' && p.vp >= state.vpTarget);
     if (winner) endGame(state, [winner.id], `${winner.name} reached ${state.vpTarget} victory points.`, events);
   } else if (obj.kind !== 'survive' && !teamAlive(state, 0)) {
-    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive).map((p) => p.id), 'Your forces have fallen.', events);
+    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive && p.kind !== 'jungle').map((p) => p.id), 'Your forces have fallen.', events);
   } else if (obj.kind === 'defeatBoss') {
     if (!state.units.some((u) => u.boss)) endGame(state, teamPlayers(state, 0), 'The enemy champion has fallen!', events);
   } else if (obj.kind === 'captureAll') {
@@ -418,7 +494,7 @@ export function checkVictory(state: GameState, events: GameEvent[]): void {
     }
   }
   if (obj.kind === 'survive' && !teamAlive(state, 0)) {
-    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive).map((p) => p.id), 'Your forces have fallen.', events);
+    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive && p.kind !== 'jungle').map((p) => p.id), 'Your forces have fallen.', events);
   }
 }
 
@@ -431,7 +507,7 @@ export function deserialize(json: string): GameState {
   if (s.version !== 1 || !Array.isArray(s.terrain)) throw new Error('Unrecognised save file.');
   // Saves from before champions: give every summoner a champion and promote their old Warlord.
   for (const p of s.players) {
-    if (!p.champion || !UNIT_BY_ID[p.champion]) p.champion = defaultChampion(p.regions);
+    if (p.kind !== 'jungle' && (!p.champion || !UNIT_BY_ID[p.champion])) p.champion = defaultChampion(p.regions);
   }
   for (const u of s.units) {
     if (u.defId === 'neutral-warlord') u.defId = s.players[u.owner].champion;

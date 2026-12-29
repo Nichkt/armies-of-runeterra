@@ -75,6 +75,26 @@ export const THEMES: Record<MapTheme, Theme> = {
     { grass: ['#47462f', '#605d45'], forest: ['#3b4630', '#545f40'], hill: ['#524e39', '#6e674e'], rock: ['#47413c', '#665d55'], road: ['#5a5650', '#77736a'], water: ['#2b4c45', '#3c675c'], deep: ['#1a342e', '#264740'], sludge: ['#4a760c', '#a2dc22'] },
     { shore: '#7a7458', stone: '#8f8a7c', roof: '#7a5636', wall: '#6e4c3a', crag: '#5d544c', snow: false, leaf: ['#3e5a24', '#6f8f34'], nebula: '#3a6a1a' },
   ),
+  bilgewater: theme(
+    { grass: ['#557a32', '#7ba24a'], forest: ['#3e6a2a', '#5c8a3a'], sand: ['#d6c08a', '#efdcab'], road: ['#8a7458', '#a89070'], water: ['#1f8a96', '#3cb8c0'], deep: ['#0f5a78', '#1a7090'] },
+    { shore: '#eadbb0', stone: '#9c8a70', roof: '#7a3a2a', wall: '#8a6a48', crag: '#8a8070', snow: false, leaf: ['#2f7a3a', '#6ab04a'], nebula: '#0f5a6a' },
+  ),
+  piltover: theme(
+    { grass: ['#5d8a3a', '#86b258'], forest: ['#4e7a32', '#6e9a48'], hill: ['#6a9446', '#92b866'], road: ['#b0a48a', '#d2c6a8'], rock: ['#8a8478', '#aaa498'], water: ['#3478a8', '#58a2cc'] },
+    { shore: '#dccfa6', stone: '#d8c8a0', roof: '#2f5d8a', wall: '#e8dcc0', crag: '#a8a294', snow: false, leaf: ['#3a7a34', '#7ab854'], nebula: '#7a5a1a' },
+  ),
+  noxus: theme(
+    { grass: ['#4c4030', '#6a5a40'], forest: ['#3a3424', '#544a32'], hill: ['#5a4a36', '#7a6648'], rock: ['#3e3a38', '#5a5450'], road: ['#5a4e48', '#766a60'], water: ['#3a3e4a', '#545a68'], deep: ['#22262e', '#30363e'] },
+    { shore: '#7a6a58', stone: '#6a6260', roof: '#8a1a1e', wall: '#4a4240', crag: '#5a5250', snow: false, leaf: ['#3a3a22', '#5c5630'], nebula: '#5a1010' },
+  ),
+  bandle: theme(
+    { grass: ['#4f9a34', '#86cc52'], forest: ['#3e8a32', '#6ab848'], hill: ['#5aa23e', '#8cd25a'], road: ['#c0a070', '#dcc08e'], water: ['#3a9ac8', '#6ac4e8'] },
+    { shore: '#e8dca0', stone: '#d8c4a0', roof: '#e07a3a', wall: '#f2e2b8', crag: '#a89a84', snow: false, leaf: ['#3f8a2a', '#9ad85a'], nebula: '#3a5a9a' },
+  ),
+  icathia: theme(
+    { grass: ['#4a3a50', '#6a5472'], forest: ['#3e2e48', '#58406a'], hill: ['#564060', '#765a82'], rock: ['#3a3048', '#584a68'], road: ['#6a5a6a', '#8a7a88'], sand: ['#8a6a78', '#a88a96'], water: ['#3a2a5a', '#5a3a8a'], deep: ['#1e1238', '#2e1a52'] },
+    { shore: '#9a7a8a', stone: '#7a6a7a', roof: '#4a1a6a', wall: '#6a5a6a', crag: '#5a4a6a', snow: false, leaf: ['#5a2a6a', '#b04ab0'], nebula: '#4a0a6a' },
+  ),
 };
 
 function smooth(e0: number, e1: number, x: number): number {
@@ -459,6 +479,55 @@ function shard(ctx: Ctx, x: number, y: number, s: number): void {
   flat(ctx, [x + 4 * s, y - 7 * s, x + 2 * s, y, x + 6 * s, y - 1 * s], '#bfe0f2', 0.6);
 }
 
+function crystal(ctx: Ctx, x: number, y: number, s: number, a: string, b: string): void {
+  shadowAt(ctx, x + 2 * s, y + 1, 6 * s, 2.2 * s, 0.25);
+  flat(ctx, [x, y - 15 * s, x - 3.5 * s, y, x, y + 1 * s], a, 0.7);
+  flat(ctx, [x, y - 15 * s, x, y + 1 * s, x + 3.5 * s, y - 1 * s], b, 0.7);
+  flat(ctx, [x - 5 * s, y - 8 * s, x - 6 * s, y, x - 3 * s, y], b, 0.6);
+  glow(ctx, x, y - 6 * s, 9 * s, a, 0.35);
+}
+
+function lamp(ctx: Ctx, x: number, y: number, s: number): void {
+  shadowAt(ctx, x + 2 * s, y + 1, 4 * s, 1.6 * s);
+  limb(ctx, [x, y, x, y - 18 * s], '#3a3a40', 1.6 * s);
+  limb(ctx, [x, y - 18 * s, x + 3 * s, y - 19 * s], '#3a3a40', 1.2 * s);
+  ball(ctx, x + 3.5 * s, y - 17 * s, 2 * s, 2.4 * s, '#f6e08a', 0.5);
+  glow(ctx, x + 3.5 * s, y - 17 * s, 9 * s, '#6ad8ff', 0.55);
+}
+
+function barrel(ctx: Ctx, x: number, y: number, s: number): void {
+  shadowAt(ctx, x + 2 * s, y + 1, 6 * s, 2.2 * s);
+  polyPath(ctx, [x - 4 * s, y, x - 4.6 * s, y - 5 * s, x - 4 * s, y - 10 * s, x + 4 * s, y - 10 * s, x + 4.6 * s, y - 5 * s, x + 4 * s, y]);
+  paint(ctx, '#8a5a32', x - 5 * s, y - 10 * s, x + 5 * s, y, 0.8);
+  ctx.strokeStyle = '#3a3030';
+  ctx.lineWidth = 0.9 * s;
+  ctx.beginPath();
+  ctx.moveTo(x - 4.5 * s, y - 3 * s);
+  ctx.lineTo(x + 4.5 * s, y - 3 * s);
+  ctx.moveTo(x - 4.5 * s, y - 7 * s);
+  ctx.lineTo(x + 4.5 * s, y - 7 * s);
+  ctx.stroke();
+  ball(ctx, x, y - 10 * s, 4 * s, 1.5 * s, '#a07040', 0.5);
+}
+
+function spikes(ctx: Ctx, x: number, y: number, s: number): void {
+  shadowAt(ctx, x + 2 * s, y + 1, 8 * s, 2.4 * s);
+  limb(ctx, [x - 7 * s, y - 1 * s, x + 7 * s, y + 1 * s], '#4a3a2a', 1.6 * s);
+  for (const dx of [-5, 0, 5]) limb(ctx, [x + dx * s, y, x + (dx + 2) * s, y - 11 * s], '#5a4632', 1.4 * s);
+  // Trifarian banner.
+  limb(ctx, [x + 8 * s, y, x + 8 * s, y - 20 * s], '#2a2a2a', 1.2 * s);
+  flat(ctx, [x + 8 * s, y - 20 * s, x + 15 * s, y - 19 * s, x + 14 * s, y - 12 * s, x + 8 * s, y - 13 * s], '#a01a1e', 0.6);
+}
+
+function flower(ctx: Ctx, x: number, y: number, s: number, petal: string): void {
+  limb(ctx, [x, y, x, y - 6 * s], '#3a7a2a', 0.9 * s);
+  for (let k = 0; k < 5; k++) {
+    const a = (k * Math.PI * 2) / 5;
+    ball(ctx, x + Math.cos(a) * 2 * s, y - 6 * s + Math.sin(a) * 1.4 * s, 1.6 * s, 1.3 * s, petal, 0.4);
+  }
+  ball(ctx, x, y - 6 * s, 1 * s, 0.9 * s, '#ffe066', 0.3);
+}
+
 function cactus(ctx: Ctx, x: number, y: number, s: number): void {
   shadowAt(ctx, x + 2 * s, y + 1, 5 * s, 2 * s);
   limb(ctx, [x, y, x, y - 13 * s], '#5f8a3a', 3 * s);
@@ -544,6 +613,11 @@ function tileProps(state: GameState, board: Board, x: number, y: number, props: 
           else if (themeId === 'shurima') treePalm(ctx, px, py, s, ld, ll);
           else if (themeId === 'zaun') kind < 0.55 ? shroom(ctx, px, py, s, kind < 0.3 ? '#4a7a5a' : '#6a4a7a') : treeRound(ctx, px, py, s * 0.9, '#3a4a24', '#5a6a30', null);
           else if (themeId === 'ionia') kind < 0.55 ? treeRound(ctx, px, py, s, ld, ll, null) : treeRound(ctx, px, py, s, '#3f6e2a', '#6a9a40', null);
+          else if (themeId === 'bilgewater') kind < 0.6 ? treePalm(ctx, px, py, s, ld, ll) : treeRound(ctx, px, py, s, ld, ll, '#f2c94c');
+          else if (themeId === 'noxus') kind < 0.5 ? treeDead(ctx, px, py, s, '#4a3a2a', () => 1) : treeConifer(ctx, px, py, s, '#2a2e1e', '#44482c', false);
+          else if (themeId === 'bandle') kind < 0.45 ? shroom(ctx, px, py, s * 1.1, kind < 0.2 ? '#e0503a' : '#3a8ae0') : treeRound(ctx, px, py, s, ld, ll, '#ff7ab0');
+          else if (themeId === 'icathia') kind < 0.5 ? shroom(ctx, px, py, s, '#7a2a9a') : crystal(ctx, px, py, s * 1.2, '#d06aff', '#6a2a9a');
+          else if (themeId === 'piltover') treeRound(ctx, px, py, s * 0.9, ld, ll, null);
           else if (kind < 0.3) treeConifer(ctx, px, py, s, '#244a2a', '#3c6e3a', false);
           else treeRound(ctx, px, py, s, ld, ll, kind > 0.75 ? '#c8302a' : null);
         });
@@ -574,6 +648,13 @@ function tileProps(state: GameState, board: Board, x: number, y: number, props: 
       else if (roll < 0.46) add(fx, fy, (px, py) => tuft(ctx, px, py, 1, shade(th.ground.grass[0], -0.25)));
       else if (roll < 0.52 && themeId === 'shadow') add(fx, fy, (px, py) => grave(ctx, px, py, 1));
       else if (roll < 0.52 && themeId === 'zaun') add(fx, fy, (px, py) => pipe(ctx, px, py, 0.9));
+      else if (roll < 0.52 && themeId === 'piltover') add(fx, fy, (px, py) => lamp(ctx, px, py, 1));
+      else if (roll < 0.52 && themeId === 'bilgewater') add(fx, fy, (px, py) => barrel(ctx, px, py, 1));
+      else if (roll < 0.52 && themeId === 'noxus') add(fx, fy, (px, py) => spikes(ctx, px, py, 1));
+      else if (roll < 0.56 && themeId === 'bandle') {
+        add(fx, fy, (px, py) => flower(ctx, px, py, 1, '#ff8ac0'));
+        add(1 - fx, fy * 0.8 + 0.1, (px, py) => flower(ctx, px, py, 0.9, '#8ad0ff'));
+      } else if (roll < 0.52 && themeId === 'icathia') add(fx, fy, (px, py) => crystal(ctx, px, py, 0.8, '#d06aff', '#6a2a9a'));
       break;
     }
     case 'sand': {
@@ -829,6 +910,11 @@ function structureSprite(kind: StructureKind, owner: string | null, stone: strin
  * Draws a Nexus, Turret (village) or Inhibitor (hexgate) on its tile. `(cx, cy)` is the tile
  * centre in board pixels, `t` is time in seconds for the animated glow.
  */
+/** Height of a structure's glowing core above its tile centre (where Turrets fire from). */
+export function structureCoreY(kind: StructureKind): number {
+  return CORE_Y[kind] * UP;
+}
+
 export function drawStructure(ctx: Ctx, kind: StructureKind, ownerColor: string | null, cx: number, cy: number, t: number, themeId: MapTheme): void {
   const th = THEMES[themeId];
   const stone = kind === 'hexgate' ? shade(th.stone, -0.2) : th.stone;
@@ -856,6 +942,16 @@ export function drawStructure(ctx: Ctx, kind: StructureKind, ownerColor: string 
   }
   const r = kind === 'nexus' ? 22 : kind === 'hexgate' ? 16 : 11;
   glow(ctx, cx, coreY, r, col, ownerColor ? 0.45 + 0.3 * pulse : 0.2);
+  if (ownerColor) {
+    // Living structures: motes of energy orbit an owned core.
+    const n = kind === 'nexus' ? 5 : 3;
+    for (let i = 0; i < n; i++) {
+      const a = t * (kind === 'village' ? 1.8 : 1.1) + (i * Math.PI * 2) / n + cx * 0.05;
+      const ox = Math.cos(a) * r * 1.1;
+      const oy = Math.sin(a) * r * 0.45 + Math.sin(t * 3 + i) * 2;
+      glow(ctx, cx + ox, coreY + oy, 4, shade(col, 0.5), 0.75);
+    }
+  }
   if (themeId === 'zaun' && kind === 'village') glow(ctx, cx + 10, cy - 6, 8, '#9eff3a', 0.3);
   ctx.restore();
 }

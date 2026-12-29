@@ -31,7 +31,8 @@ export type Ability =
   | 'lifesteal'
   | 'magic'
   | 'pierce'
-  | 'siege';
+  | 'siege'
+  | 'demolish';
 
 export type Archetype =
   | 'commander'
@@ -126,7 +127,7 @@ export type TerrainId =
 
 export type StructureKind = 'nexus' | 'village' | 'hexgate';
 
-export type MapTheme = 'demacia' | 'shurima' | 'freljord' | 'shadow' | 'ionia' | 'zaun';
+export type MapTheme = 'demacia' | 'shurima' | 'freljord' | 'shadow' | 'ionia' | 'zaun' | 'bilgewater' | 'piltover' | 'noxus' | 'bandle' | 'icathia';
 
 export interface Structure {
   x: number;
@@ -149,6 +150,10 @@ export interface Unit {
   ultCd?: number;
   /** Enemy units this unit has slain (for the announcer). */
   kills?: number;
+  /** Experience from fighting; ranks at RANK_XP thresholds. */
+  xp?: number;
+  /** Zaunite poison: turns left (1 damage at the start of its owner's turn, never lethal). */
+  poison?: number;
 }
 
 export type AiLevel = 'easy' | 'normal' | 'hard';
@@ -157,7 +162,7 @@ export interface Player {
   id: number;
   name: string;
   color: string;
-  kind: 'human' | 'ai';
+  kind: 'human' | 'ai' | 'jungle';
   aiLevel: AiLevel;
   team: number;
   regions: PlayableRegionId[];
@@ -168,6 +173,23 @@ export interface Player {
   /** Allegiance points per picked region. Level = 2 + floor(points / 4), capped at 11. */
   allegiance: Partial<Record<PlayableRegionId, number>>;
   alive: boolean;
+  /** Items carried by this summoner's champion (kept through death). */
+  items?: string[];
+  /** Elemental Drakes slain: each grants a permanent stack. */
+  drakes?: number;
+  /** Own turns left on Hand of Baron. */
+  baron?: number;
+  /** Fog of war: tiles this summoner has ever seen (1 = explored), row-major. */
+  explored?: number[];
+}
+
+export interface JungleCamp {
+  x: number;
+  y: number;
+  defId: string;
+  /** Round the camp respawns, when its monster is dead. */
+  respawn?: number;
+  epic?: boolean;
 }
 
 export type Objective =
@@ -201,6 +223,10 @@ export interface GameState {
   log: string[];
   /** Set once any summoner's unit kills another summoner's unit. */
   firstBlood?: boolean;
+  /** Fog of war is on. */
+  fog?: boolean;
+  /** Neutral jungle camps (owned by the Jungle player). */
+  camps?: JungleCamp[];
 }
 
 export interface Point {
@@ -213,11 +239,14 @@ export type UnitAction =
   | { kind: 'attack'; target: number }
   | { kind: 'capture' }
   | { kind: 'heal'; target: number }
-  | { kind: 'ult'; target?: number };
+  | { kind: 'ult'; target?: number }
+  /** Rift Herald: smash an adjacent enemy Turret or Inhibitor back to neutral. The Herald is spent. */
+  | { kind: 'demolish'; x: number; y: number };
 
 export type Command =
   | { type: 'unit'; unitId: number; dest: Point; action: UnitAction }
   | { type: 'summon'; at: Point; defId: string }
+  | { type: 'buy'; item: string }
   | { type: 'endTurn' };
 
 export type GameEvent =
@@ -231,6 +260,15 @@ export type GameEvent =
   | { type: 'capture'; x: number; y: number; owner: number; prev: number | null; kind: StructureKind }
   | { type: 'ult'; unitId: number; name: string; x: number; y: number; area: Point[] }
   | { type: 'summon'; unitId: number }
+  /** An owned Turret fires at an enemy at the start of its owner's turn. */
+  | { type: 'turret'; x: number; y: number; owner: number; targetId: number; to: Point }
+  | { type: 'rankUp'; unitId: number; rank: number; x: number; y: number }
+  | { type: 'poison'; unitId: number; amount: number; x: number; y: number }
+  | { type: 'buff'; player: number; name: string; text: string }
+  | { type: 'bounty'; player: number; gold: number; x: number; y: number }
+  | { type: 'demolish'; x: number; y: number; prev: number | null; kind: StructureKind; unitId: number }
+  | { type: 'buy'; player: number; item: string }
+  | { type: 'respawn'; unitId: number }
   | { type: 'turn'; player: number; round: number }
   | { type: 'eliminated'; player: number }
   | { type: 'gameOver'; winners: number[]; reason: string };

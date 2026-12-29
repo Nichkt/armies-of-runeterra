@@ -155,4 +155,19 @@ export function rivalPenalty(gained: PlayableRegionId, other: PlayableRegionId):
   return 0;
 }
 
+/** Every region's units (and champion) share a passive. Piltover and Bilgewater pay the summoner. */
+export const REGION_PASSIVES: Record<PlayableRegionId, { name: string; text: string }> = {
+  bandle: { name: 'Yordle Trails', text: 'Forest costs only 1 movement.' },
+  bilgewater: { name: 'Bounty', text: 'Each kill pays the summoner 5 gold.' },
+  demacia: { name: 'Formation', text: '+2 armour while next to an ally.' },
+  freljord: { name: 'Iceborn', text: 'Ice costs 1 movement and gives +2 armour.' },
+  icathia: { name: 'Void Hunger', text: '+20% damage against wounded targets.' },
+  ionia: { name: 'Spirit Bloom', text: 'Heals 1 HP at the start of each turn.' },
+  noxus: { name: 'Bloodlust', text: '+25% attack while at half HP or less.' },
+  piltover: { name: 'Hextech Commerce', text: 'The summoner earns +2 gold per owned structure.' },
+  shadow: { name: 'Harrowing', text: 'Heals 2 HP after slaying a unit.' },
+  shurima: { name: 'Sun Disc', text: 'Sand costs 1 movement; +1 armour and +15% attack on sand.' },
+  zaun: { name: 'Chem Poison', text: 'Attacks poison: 1 damage at the start of the next 2 turns (never lethal).' },
+};
+
 export const PLAYER_COLORS = ['#2f80ed', '#eb5757', '#27ae60', '#f2c94c', '#9b51e0', '#f2994a', '#56ccf2', '#e0e0e0'];

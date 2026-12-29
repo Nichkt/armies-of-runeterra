@@ -22,31 +22,31 @@ function blank(): HTMLCanvasElement {
 }
 
 /** The unit drawn facing right, feet at (ANCHOR_X, ANCHOR_Y) in logical px (canvas is RES× larger). */
-export function unitSprite(def: UnitDef, teamColor: string): HTMLCanvasElement {
-  const key = `${def.id}|${teamColor}`;
+export function unitSprite(def: UnitDef, teamColor: string, back = false): HTMLCanvasElement {
+  const key = `${def.id}|${teamColor}${back ? '|back' : ''}`;
   let c = cache.get(key);
   if (c) return c;
   const draw = lookFor(def);
-  c = renderModel((g) => draw({ g, team: teamColor, st: ST[def.region] }), { w: SPRITE_W, h: SPRITE_H, ax: ANCHOR_X, ay: ANCHOR_Y, res: RES, outline: 1.6 });
+  c = renderModel((g) => draw({ g, team: teamColor, st: ST[def.region] }), { w: SPRITE_W, h: SPRITE_H, ax: ANCHOR_X, ay: ANCHOR_Y, res: RES, outline: 1.6, yaw: back ? Math.PI : 0 });
   cache.set(key, c);
   return c;
 }
 
-export type Variant = 'normal' | 'gray' | 'white';
+export type Variant = 'normal' | 'gray' | 'white' | 'red';
 
-/** Cached recoloured variants: greyed out (already acted) or solid white (hit flash). */
-export function spriteVariant(def: UnitDef, teamColor: string, v: Variant): HTMLCanvasElement {
-  const base = unitSprite(def, teamColor);
+/** Cached recoloured variants: greyed out (already acted), solid white (summon flash) or red (hit flash). */
+export function spriteVariant(def: UnitDef, teamColor: string, v: Variant, back = false): HTMLCanvasElement {
+  const base = unitSprite(def, teamColor, back);
   if (v === 'normal') return base;
-  const key = `${def.id}|${teamColor}|${v}`;
+  const key = `${def.id}|${teamColor}|${v}${back ? '|back' : ''}`;
   let c = cache.get(key);
   if (c) return c;
   c = blank();
   const ctx = c.getContext('2d')!;
   ctx.drawImage(base, 0, 0);
-  if (v === 'white') {
+  if (v === 'white' || v === 'red') {
     ctx.globalCompositeOperation = 'source-atop';
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = v === 'red' ? '#ff2a1a' : '#ffffff';
     ctx.fillRect(0, 0, c.width, c.height);
   } else {
     const img = ctx.getImageData(0, 0, c.width, c.height);

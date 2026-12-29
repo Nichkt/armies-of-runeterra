@@ -1,9 +1,12 @@
-import { previewAttack, ultDamage } from '../core/combat';
+import { coverStars, previewAttack, ultDamage } from '../core/combat';
 import { distanceField, reachable } from '../core/pathfinding';
 import {
   allegianceLevel,
   attackTargets,
+  buyBlocker,
   canCaptureAt,
+  demolishTargets,
+  dist,
   hasChampion,
   healTargets,
   idx,
@@ -19,6 +22,10 @@ import {
 } from '../core/queries';
 import type { AiLevel, Command, GameState, MoveType, Point, Unit, UnitAction, UnitDef } from '../core/types';
 import { getDef } from '../data/units';
+import { ITEMS } from '../data/items';
+import { unitStats } from '../core/stats';
+import { canSee, hasLineOfSight, TURRET_DAMAGE, TURRET_RANGE, visibleTiles } from '../core/vision';
+import { BARON, DRAKE, HERALD } from '../core/jungle';
 
 const STRUCTURE_VALUE = { nexus: 140, hexgate: 100, village: 70 } as const;
 
@@ -60,18 +67,33 @@ function ultValue(state: GameState, unit: Unit, dest: Point, target?: Unit): num
   }
   const victims = u.kind === 'strike' || u.kind === 'execute' ? (target ? [target] : []) : state.units.filter((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
   for (const t of victims) {
-    const dmg = Math.min(t.hp, ultDamage(ghost, t));
+    const dmg = Math.min(t.hp, ultDamage(state, ghost, t));
     v += (dmg / MAX_HP) * unitValue(getDef(t.defId)) * (dmg >= t.hp ? 1.7 : 1) * (t.boss ? 2.5 : 1);
   }
   return v;
 }
 
-/** Approximate total enemy attack that could land on each tile next turn. */
-function threatMap(state: GameState, playerId: number): Float64Array {
+const isJungleUnit = (state: GameState, u: Unit) => state.players[u.owner].kind === 'jungle';
+
+/** Enemy units this AI knows about (fog of war hides the rest). */
+function knownEnemies(state: GameState, playerId: number, vis: Uint8Array): Unit[] {
+  const team = state.players[playerId].team;
+  return state.units.filter((u) => isEnemy(state, u.owner, playerId) && canSee(state, team, u, vis));
+}
+
+/** Approximate total enemy attack that could land on each tile next turn, including enemy Turret fire. */
+function threatMap(state: GameState, playerId: number, enemies: Unit[]): Float64Array {
   const t = new Float64Array(state.width * state.height);
-  for (const e of state.units) {
-    if (!isEnemy(state, e.owner, playerId)) continue;
-    const d = getDef(e.defId);
+  for (const s of state.structures) {
+    if (s.kind !== 'village' || s.owner === null || !isEnemy(state, s.owner, playerId)) continue;
+    for (let y = Math.max(0, s.y - TURRET_RANGE); y <= Math.min(state.height - 1, s.y + TURRET_RANGE); y++)
+      for (let x = Math.max(0, s.x - TURRET_RANGE); x <= Math.min(state.width - 1, s.x + TURRET_RANGE); x++) {
+        if (dist(s, { x, y }) <= TURRET_RANGE && hasLineOfSight(state, s, { x, y })) t[idx(state, x, y)] += TURRET_DAMAGE * 2;
+      }
+  }
+  for (const e of enemies) {
+    if (isJungleUnit(state, e)) continue;
+    const d = unitStats(state, e);
     const reach = d.move + d.maxRange;
     const power = d.attack * (e.hp / MAX_HP);
     for (let y = Math.max(0, e.y - reach); y <= Math.min(state.height - 1, e.y + reach); y++) {
@@ -98,7 +120,9 @@ class FieldCache {
   }
 }
 
-function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: FieldCache, threat: Float64Array): Plan | null {
+const EPIC_BONUS: Record<string, number> = { [BARON]: 220, [DRAKE]: 140, [HERALD]: 90 };
+
+function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: FieldCache, threat: Float64Array, enemies: Unit[], vis: Uint8Array): Plan | null {
   const def = getDef(unit.defId);
   const cfg = LEVEL[level];
   const me = unit.owner;
@@ -109,11 +133,18 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     bosses.length
       ? bosses
       : [
-          ...state.units.filter((u) => isEnemy(state, me, u.owner)),
+          ...enemies.filter((u) => !isJungleUnit(state, u)),
           ...state.structures.filter((s) => s.owner !== null && isEnemy(state, me, s.owner)),
           ...state.structures.filter((s) => s.owner === null),
         ];
-  const field = isChamp ? fields.get('capture', def.moveType, capturable) : fields.get(bosses.length ? 'boss' : 'objective', def.moveType, objectives);
+  // Badly hurt units fall back to an owned structure to heal instead of pushing on.
+  const retreating = level !== 'easy' && unit.hp <= (isChamp ? 5 : 3) && state.structures.some((s) => s.owner === me);
+  const home = () => state.structures.filter((s) => s.owner === me);
+  const field = retreating
+    ? fields.get('home', def.moveType, home)
+    : isChamp
+      ? fields.get('capture', def.moveType, capturable)
+      : fields.get(bosses.length ? 'boss' : 'objective', def.moveType, objectives);
   const reach = reachable(state, unit);
   const myValue = unitValue(def);
   let best: Plan | null = null;
@@ -131,7 +162,10 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     const risk = threat[k] * (isChamp ? cfg.championRisk : cfg.risk * 0.4) * (unit.hp / MAX_HP);
     const s = structureAt(state, dest.x, dest.y);
     const holdBonus = s && s.owner !== null && isEnemy(state, me, s.owner) ? 20 : 0;
-    const base = positional - risk + holdBonus;
+    // Prefer cover where enemies can reach; on easy, ignore it.
+    const cover = threat[k] > 0 && level !== 'easy' ? coverStars(state, unit, dest) * 4 : 0;
+    const healHere = retreating && s && s.owner === me ? 30 : 0;
+    const base = positional - risk + holdBonus + cover + healHere;
 
     consider(base, dest, { kind: 'wait' });
 
@@ -141,16 +175,22 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     }
 
     const ghost = { ...unit, x: dest.x, y: dest.y };
-    for (const t of attackTargets(state, ghost, dest, moved)) {
+    for (const t of attackTargets(state, ghost, dest, moved, vis)) {
       const tDef = getDef(t.defId);
       const { dealt, taken } = previewAttack(state, ghost, dest, t, node.teleport ? 0 : node.cost);
       const kill = dealt >= t.hp;
-      let v = (dealt / MAX_HP) * unitValue(tDef) * (kill ? 1.6 : 1);
+      const jungle = isJungleUnit(state, t);
+      let v = (dealt / MAX_HP) * unitValue(tDef) * (kill ? 1.6 : 1) * (jungle ? 0.5 : 1);
+      if (jungle && kill) v += EPIC_BONUS[t.defId] ?? 25;
+      // Focus fire: finish off what is already hurt.
+      if (level !== 'easy' && !jungle) v += (MAX_HP - t.hp) * 2;
       if (t.boss) v *= 2.5;
       v -= (taken / MAX_HP) * myValue * cfg.risk * (taken >= unit.hp ? 1.8 : 1);
       if (isChamp) v -= 30;
       consider(base + 60 + v, dest, { kind: 'attack', target: t.id });
     }
+
+    for (const st of demolishTargets(state, ghost, dest)) consider(base + 120 + STRUCTURE_VALUE[st.kind], dest, { kind: 'demolish', x: st.x, y: st.y });
 
     for (const t of healTargets(state, ghost, dest)) {
       const amount = Math.min(3, MAX_HP - t.hp);
@@ -218,18 +258,38 @@ function planSummon(state: GameState, playerId: number, level: AiLevel, fields: 
   return at ? { type: 'summon', at, defId: pick.def.id } : null;
 }
 
+const MELEE_BUILD = ['randuins', 'infinity-edge', 'warmogs', 'boots', 'guardian-angel', 'thornmail'];
+const RANGED_BUILD = ['rfc', 'infinity-edge', 'guardian-angel', 'boots', 'bloodthirster', 'zhonyas'];
+
+/** Buys the next item in a simple build once the summoner has gold to spare. */
+function planBuy(state: GameState, playerId: number, level: AiLevel): Command | null {
+  if (level === 'easy') return null;
+  const p = state.players[playerId];
+  if (!p.champion) return null;
+  const build = getDef(p.champion).maxRange > 1 ? RANGED_BUILD : MELEE_BUILD;
+  const next = build.find((id) => !(p.items ?? []).includes(id));
+  if (!next) return null;
+  const item = ITEMS.find((i) => i.id === next)!;
+  if (p.mana < item.cost + 25 || buyBlocker(state, playerId, next)) return null;
+  return { type: 'buy', item: next };
+}
+
 /** The next command the AI wants to issue this turn, or an endTurn when done. */
 export function aiNextCommand(state: GameState, playerId: number): Command {
   const level = state.players[playerId].aiLevel;
   const fields = new FieldCache(state);
-  const threat = threatMap(state, playerId);
+  const vis = visibleTiles(state, state.players[playerId].team);
+  const enemies = knownEnemies(state, playerId, vis);
+  const threat = threatMap(state, playerId, enemies);
   let best: Plan | null = null;
   for (const u of state.units) {
     if (u.owner !== playerId || u.acted) continue;
-    const plan = planForUnit(state, u, level, fields, threat);
+    const plan = planForUnit(state, u, level, fields, threat, enemies, vis);
     if (plan && (!best || plan.score > best.score)) best = plan;
   }
   if (best) return best.cmd;
+  const buy = planBuy(state, playerId, level);
+  if (buy) return buy;
   const summon = planSummon(state, playerId, level, fields);
   if (summon) return summon;
   return { type: 'endTurn' };

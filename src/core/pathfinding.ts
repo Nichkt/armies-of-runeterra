@@ -1,5 +1,5 @@
 import { moveCost } from '../data/terrain';
-import { getDef } from '../data/units';
+import { unitMoveCost, unitStats } from './stats';
 import { idx, inBounds, isEnemy, structureAt, terrainAt, unitAt } from './queries';
 import type { GameState, MoveType, Point, Unit } from './types';
 
@@ -20,7 +20,7 @@ const DIRS = [
 
 /** Dijkstra within the unit's move budget. Enemy units block; allies can be passed through. */
 function explore(state: GameState, unit: Unit): ReachMap {
-  const def = getDef(unit.defId);
+  const st = unitStats(state, unit);
   const start = idx(state, unit.x, unit.y);
   const best: ReachMap = new Map([[start, { cost: 0, prev: -1 }]]);
   const open: number[] = [start];
@@ -35,10 +35,10 @@ function explore(state: GameState, unit: Unit): ReachMap {
       const nx = cx + dx;
       const ny = cy + dy;
       if (!inBounds(state, nx, ny)) continue;
-      const step = moveCost(terrainAt(state, nx, ny), def.moveType);
+      const step = unitMoveCost(st.region, st.moveType, terrainAt(state, nx, ny));
       if (step === Infinity) continue;
       const nc = c + step;
-      if (nc > def.move) continue;
+      if (nc > st.move) continue;
       const occ = unitAt(state, nx, ny);
       if (occ && isEnemy(state, occ.owner, unit.owner)) continue;
       const k = idx(state, nx, ny);
@@ -58,14 +58,14 @@ function explore(state: GameState, unit: Unit): ReachMap {
  */
 export function reachable(state: GameState, unit: Unit): ReachMap {
   const best = explore(state, unit);
-  const def = getDef(unit.defId);
+  const move = unitStats(state, unit).move;
   const start = idx(state, unit.x, unit.y);
   const here = structureAt(state, unit.x, unit.y);
   if (here && here.kind === 'hexgate' && here.owner === unit.owner) {
     for (const s of state.structures) {
       if (s.kind !== 'hexgate' || s.owner !== unit.owner || (s.x === unit.x && s.y === unit.y)) continue;
       const k = idx(state, s.x, s.y);
-      if (!best.has(k)) best.set(k, { cost: def.move, prev: start, teleport: true });
+      if (!best.has(k)) best.set(k, { cost: move, prev: start, teleport: true });
     }
   }
   for (const k of [...best.keys()]) {

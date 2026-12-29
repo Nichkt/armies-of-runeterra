@@ -56,6 +56,8 @@ export interface Frame {
   scale?: number;
   /** Outline width in output pixels (0 = none). */
   outline?: number;
+  /** Turn the model about its vertical axis (radians), e.g. PI for a back view. */
+  yaw?: number;
 }
 
 /** Builds a model with `build`, renders it once and returns a canvas of size (w·res × h·res). */
@@ -69,6 +71,7 @@ export function renderModel(build: (root: THREE.Group) => void, f: Frame): HTMLC
   const s = f.scale ?? 1;
   root.scale.set(s, s, s);
   build(root);
+  if (f.yaw) root.rotation.y = f.yaw;
   scene.add(root);
   const px = PX;
   camera.left = -f.ax / px;

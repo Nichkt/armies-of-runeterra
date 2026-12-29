@@ -1,7 +1,8 @@
 import { createGame, type GameSetup, type PlayerSetup } from '../core/game';
-import type { AiLevel, GameState, PlayableRegionId, RegionId } from '../core/types';
+import type { AiLevel, GameState, MapTheme, PlayableRegionId, RegionId } from '../core/types';
 import { CAMPAIGN_BLURB, CAMPAIGN_TITLE, MISSIONS, type Mission, MISSION_BY_ID } from '../data/campaign';
-import { MAPS, MAP_BY_ID } from '../data/maps';
+import { MAPS, MAP_BY_ID, type MapDef } from '../data/maps';
+import { RANDOM_THEMES, randomMap } from '../data/random-map';
 import { PLAYABLE_REGIONS, REGIONS, MAJOR_RIVALS, PLAYER_COLORS } from '../data/regions';
 import { TERRAIN } from '../data/terrain';
 import { CHAMPIONS_BY_REGION, championsFor } from '../data/champions';
@@ -11,6 +12,7 @@ import { unitIcon } from '../render/sprites';
 import { button, clear, h, modal, toast } from './dom';
 import { GameScreen } from './game-screen';
 import { storage } from './storage';
+import { Coach, tutorialGame } from './tutorial';
 
 const DISCLAIMER =
   "Armies of Runeterra is a non-commercial fan project. It isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, League of Legends and Runeterra are trademarks or registered trademarks of Riot Games, Inc. Gameplay is inspired by Jagex's FunOrb title Armies of Gielinor. All art is drawn procedurally in code.";
@@ -64,6 +66,7 @@ export class App {
           auto ? button(`Continue: ${auto.mapName}, round ${auto.round}`, () => this.play(auto), 'primary', { 'data-testid': 'continue' }) : null,
           button('Skirmish', () => this.skirmish(), auto ? '' : 'primary', { 'data-testid': 'skirmish' }),
           button('Campaign', () => this.campaign(), '', { 'data-testid': 'campaign' }),
+          button(storage.settings().tutorialDone ? 'Tutorial' : 'Tutorial (new? start here)', () => this.tutorial(), '', { 'data-testid': 'tutorial' }),
           slot ? button(`Load saved game (${slot.mapName}, round ${slot.round})`, () => this.play(slot)) : null,
           button('Codex', () => this.codex(), '', { 'data-testid': 'codex' }),
           button('How to play', () => this.rules(), '', { 'data-testid': 'rules' }),
@@ -89,6 +92,19 @@ export class App {
   skirmish(): void {
     this.reset();
     let mapId = MAPS[0].id;
+    let random: MapDef | null = null;
+    let randomSeed = Math.floor(Math.random() * 1e6);
+    let randomSize = 2;
+    let fog = false;
+    let jungle = true;
+    let theme: MapTheme | '' = '';
+    const currentMap = () => random ?? MAP_BY_ID[mapId];
+    const rollRandom = () => {
+      random = randomMap(randomSeed, randomSize);
+      vpTarget = random.vpTarget;
+      turnLimit = random.turnLimit;
+      if (seats.filter((s) => s.kind !== 'off').length > random.maxPlayers) seats.forEach((s, i) => i >= random!.maxPlayers && (s.kind = 'off'));
+    };
     const seats: SeatConfig[] = [];
     const shuffled = [...PLAYABLE_REGIONS].sort(() => Math.random() - 0.5);
     for (let i = 0; i < 8; i++) {
@@ -112,6 +128,30 @@ export class App {
 
     const renderMaps = () => {
       clear(mapsEl);
+      const randomPreview = random
+        ? mapPreview(createGame({ mapId: random.id, map: random, seed: 1, players: Array.from({ length: random.maxPlayers }, (_, i) => ({ name: `P${i}`, kind: 'ai' as const, regions: ['demacia' as PlayableRegionId] })) }), 5)
+        : h('div', { class: 'map-preview random-preview' }, '??');
+      randomPreview.className = random ? 'map-preview' : 'map-preview random-preview';
+      mapsEl.append(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: `map-card ${random ? 'selected' : ''}`,
+            'data-map': 'random',
+            onclick: () => {
+              if (random) randomSeed = Math.floor(Math.random() * 1e6);
+              rollRandom();
+              renderMaps();
+              renderSeats();
+              renderOpts();
+            },
+          },
+          randomPreview,
+          h('b', {}, random ? random.name : 'Random map'),
+          h('span', { class: 'muted' }, random ? `${random.maxPlayers} players · click again to reroll` : 'A fresh, mirrored battlefield in a random region.'),
+        ),
+      );
       for (const m of MAPS) {
         const preview = mapPreview(
           createGame({ mapId: m.id, seed: 1, players: Array.from({ length: m.maxPlayers }, (_, i) => ({ name: `P${i}`, kind: 'ai' as const, regions: ['demacia' as PlayableRegionId] })) }),
@@ -123,10 +163,11 @@ export class App {
             'button',
             {
               type: 'button',
-              class: `map-card ${m.id === mapId ? 'selected' : ''}`,
+              class: `map-card ${!random && m.id === mapId ? 'selected' : ''}`,
               'data-map': m.id,
               onclick: () => {
                 mapId = m.id;
+                random = null;
                 vpTarget = m.vpTarget;
                 turnLimit = m.turnLimit;
                 const active = seats.filter((s) => s.kind !== 'off').length;
@@ -146,7 +187,7 @@ export class App {
 
     const renderSeats = () => {
       clear(seatsEl);
-      const map = MAP_BY_ID[mapId];
+      const map = currentMap();
       for (let i = 0; i < map.maxPlayers; i++) {
         const seat = seats[i];
         const kindSel = h(
@@ -218,14 +259,60 @@ export class App {
 
     const renderOpts = () => {
       clear(optsEl);
+      if (random) {
+        optsEl.append(
+          h(
+            'label',
+            {},
+            'Map size ',
+            h(
+              'select',
+              {
+                onchange: (e: Event) => {
+                  randomSize = Number((e.target as HTMLSelectElement).value);
+                  rollRandom();
+                  renderMaps();
+                  renderSeats();
+                  renderOpts();
+                },
+              },
+              h('option', { value: 2, selected: randomSize === 2 }, 'Duel (2)'),
+              h('option', { value: 4, selected: randomSize === 4 }, 'Four-way (2-4)'),
+            ),
+          ),
+        );
+      }
       optsEl.append(
+        h(
+          'label',
+          { title: 'Only tiles your units and buildings can see are shown. Forests act as brush that hides units inside.' },
+          h('input', { type: 'checkbox', 'data-testid': 'opt-fog', checked: fog, onchange: (e: Event) => (fog = (e.target as HTMLInputElement).checked) }),
+          ' Fog of war',
+        ),
+        h(
+          'label',
+          { title: 'Baron Nashor, the Drake, Rift Herald and small camps spawn on the map. Slay them for buffs and gold.' },
+          h('input', { type: 'checkbox', 'data-testid': 'opt-jungle', checked: jungle, onchange: (e: Event) => (jungle = (e.target as HTMLInputElement).checked) }),
+          ' Jungle camps',
+        ),
+        h(
+          'label',
+          {},
+          'Look ',
+          h(
+            'select',
+            { 'data-testid': 'opt-theme', onchange: (e: Event) => (theme = (e.target as HTMLSelectElement).value as MapTheme | '') },
+            h('option', { value: '', selected: theme === '' }, 'Map default'),
+            ...RANDOM_THEMES.map((t) => h('option', { value: t, selected: theme === t }, REGIONS[t].name)),
+          ),
+        ),
         h('label', {}, 'VP target ', h('input', { type: 'number', min: 200, step: 100, value: vpTarget, oninput: (e: Event) => (vpTarget = Number((e.target as HTMLInputElement).value) || vpTarget) })),
         h('label', {}, 'Turn limit ', h('input', { type: 'number', min: 5, max: 200, value: turnLimit, oninput: (e: Event) => (turnLimit = Number((e.target as HTMLInputElement).value) || turnLimit) })),
       );
     };
 
     const start = () => {
-      const map = MAP_BY_ID[mapId];
+      const map = currentMap();
       const active = seats.slice(0, map.maxPlayers).filter((s) => s.kind !== 'off');
       if (active.length < 2) return toast('At least two summoners are needed.');
       for (const s of active) if (new Set(s.regions).size !== 3) return toast(`${s.name} must pick three different regions.`);
@@ -237,7 +324,7 @@ export class App {
         champion: s.champion,
         color: PLAYER_COLORS[seats.indexOf(s)],
       }));
-      this.play(createGame({ mapId, players, vpTarget, turnLimit }));
+      this.play(createGame({ mapId: map.id, map, players, vpTarget, turnLimit, fog, jungle, theme: theme || undefined }));
     };
 
     renderMaps();
@@ -342,11 +429,23 @@ export class App {
 
   // ------------------------------------------------------------------ play
 
-  play(state: GameState, mission?: Mission): void {
+  tutorial(): void {
+    this.play(tutorialGame(), undefined, true);
+  }
+
+  play(state: GameState, mission?: Mission, tutorial = false): void {
     this.reset();
     const host = h('div', { class: 'game-host' });
     this.root.append(host);
+    const coach = tutorial
+      ? new Coach(this.root, () => {
+          const st = storage.settings();
+          st.tutorialDone = true;
+          storage.saveSettings(st);
+        })
+      : null;
     this.game = new GameScreen(host, state, {
+      onRefresh: coach ? (g) => coach.update(g) : undefined,
       objectiveText: mission?.objectiveText,
       onQuit: () => this.title(),
       showRules: () => this.rulesModal(),
