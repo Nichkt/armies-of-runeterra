@@ -108,6 +108,13 @@ h3 {
   border-color: var(--gold);
 }
 
+.btn.ready-toggle.on {
+  background: linear-gradient(#6a5418, #3f300c);
+  border-color: #ffd700;
+  color: #fff3c0;
+  box-shadow: 0 0 8px rgba(255, 215, 0, 0.4);
+}
+
 .btn.danger {
   border-color: #7a2a20;
   color: #ffb4a8;
@@ -541,6 +548,49 @@ select:disabled {
   font-size: 0.9em;
 }
 
+.hint.warn {
+  color: #ff9a7a;
+}
+
+.view-controls {
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: rgba(1, 10, 19, 0.78);
+  border: 1px solid var(--gold-dim);
+}
+
+.view-controls button {
+  min-width: 32px;
+  padding: 4px 8px;
+  font-size: 1.05em;
+}
+
+.view-controls .compass {
+  align-self: center;
+  min-width: 34px;
+  text-align: center;
+  color: var(--gold, #c8aa6e);
+  font-size: 0.8em;
+}
+
+.turn-btn.ready-to-end {
+  animation: turn-glow 1.4s ease-in-out infinite;
+}
+
+@keyframes turn-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 4px rgba(240, 200, 90, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 16px rgba(255, 215, 100, 0.95);
+  }
+}
+
 .side {
   width: 300px;
   display: flex;
@@ -896,3 +946,92 @@ select:disabled {
     flex-wrap: wrap;
   }
 }
+
+/* ---------- champ select ---------- */
+.champ-pick {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 2px 2px;
+  background: linear-gradient(#1e2328, #0f1419);
+  border: 1px solid var(--gold);
+  color: var(--gold-2);
+  cursor: pointer;
+  min-width: 170px;
+  text-align: left;
+}
+.champ-pick:disabled { opacity: 0.4; cursor: not-allowed; }
+.champ-pick img { border: 1px solid var(--gold-dim); background: #000; }
+.champ-pick span { display: flex; flex-direction: column; line-height: 1.1; }
+.champ-pick small { font-size: 0.72em; }
+.champ-select { width: min(760px, 92vw); }
+.champ-select h2 { text-align: center; text-transform: uppercase; letter-spacing: 0.12em; }
+.champ-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.champ-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  background: #0b1016;
+  border: 2px solid #3c3c41;
+  color: var(--gold-2);
+  cursor: pointer;
+}
+.champ-tile img { border: 1px solid var(--c, var(--gold-dim)); background: radial-gradient(circle, #1b2633, #05080c); }
+.champ-tile small { color: var(--muted); font-size: 0.7em; }
+.champ-tile:hover { border-color: var(--gold-dim); }
+.champ-tile.selected { border-color: var(--gold); box-shadow: 0 0 14px rgba(200, 170, 110, 0.55); }
+.champ-detail { border-top: 1px solid var(--gold-dim); padding-top: 8px; min-height: 120px; }
+.ult-line { margin: 6px 0; color: var(--gold-2); }
+.ult-line b { color: #d9a8ff; }
+.ult-ready { color: #7dffb0; font-weight: 700; }
+.btn.ult {
+  background: linear-gradient(#4b2a73, #24123a);
+  border-color: #c08bff;
+  color: #f3e6ff;
+}
+
+/* ---------- announcer ---------- */
+.announcer {
+  position: absolute;
+  top: 18%;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 5;
+}
+.banner {
+  text-align: center;
+  padding: 10px 48px 12px;
+  background: linear-gradient(90deg, transparent, rgba(1, 10, 19, 0.88) 18%, rgba(1, 10, 19, 0.88) 82%, transparent);
+  border-top: 1px solid var(--gold);
+  border-bottom: 1px solid var(--gold);
+  animation: banner-in 0.25s ease-out;
+  transition: opacity 0.25s, transform 0.25s;
+}
+.banner.out { opacity: 0; transform: scale(0.96); }
+.banner-text {
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--gold-2);
+  text-shadow: 0 0 18px rgba(200, 170, 110, 0.7), 0 2px 0 #000;
+}
+.banner-sub { color: var(--muted); font-size: 0.9rem; }
+.banner.good .banner-text { color: #8fd3ff; text-shadow: 0 0 18px rgba(10, 200, 185, 0.7), 0 2px 0 #000; }
+.banner.bad .banner-text { color: #ff7a6b; text-shadow: 0 0 18px rgba(220, 40, 40, 0.7), 0 2px 0 #000; }
+.banner.ult .banner-text { color: #e7c6ff; font-size: 1.5rem; text-shadow: 0 0 18px rgba(170, 90, 255, 0.8), 0 2px 0 #000; }
+@keyframes banner-in {
+  from { opacity: 0; transform: scale(1.25); }
+  to { opacity: 1; transform: scale(1); }
+}
+.gameover h2.victory { color: #8fd3ff; font-size: 2.6rem; letter-spacing: 0.14em; text-shadow: 0 0 24px rgba(10, 200, 185, 0.6); }
+.gameover h2.defeat { color: #ff7a6b; font-size: 2.6rem; letter-spacing: 0.14em; text-shadow: 0 0 24px rgba(220, 40, 40, 0.6); }

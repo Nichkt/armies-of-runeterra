@@ -5,7 +5,9 @@ import { reachable } from '../src/core/pathfinding';
 import { allegianceLevel, idx, incomeFor, structureAt, summonOptions } from '../src/core/queries';
 import type { GameState, PlayableRegionId, Unit } from '../src/core/types';
 import { MAPS } from '../src/data/maps';
-import { getDef, REGION_UNITS, WARLORD } from '../src/data/units';
+import { getDef, REGION_UNITS } from '../src/data/units';
+
+const GAREN = 'demacia-garen';
 
 function duel(): GameState {
   return createGame({
@@ -31,9 +33,10 @@ function clearArea(state: GameState): void {
 }
 
 describe('setup', () => {
-  it('gives each player a Warlord and later players starting VP', () => {
+  it('gives each player their default champion and later players starting VP', () => {
     const s = duel();
-    expect(s.units.filter((u) => u.defId === WARLORD.id)).toHaveLength(2);
+    expect(s.players.map((p) => p.champion)).toEqual([GAREN, 'noxus-darius']);
+    expect(s.units.map((u) => u.defId).sort()).toEqual([GAREN, 'noxus-darius']);
     // Player 0's turn has begun, so its starting Nexus has already scored 50 VP.
     expect(s.players[0].vp).toBe(50);
     expect(s.players[1].vp).toBe(25);
@@ -48,10 +51,10 @@ describe('setup', () => {
         players: Array.from({ length: m.maxPlayers }, (_, i) => ({ name: `P${i}`, kind: 'ai' as const, regions: ['demacia', 'noxus', 'ionia'] as PlayableRegionId[] })),
       });
       for (const p of s.players) {
-        const warlord = s.units.find((u) => u.owner === p.id)!;
+        const champ = s.units.find((u) => u.owner === p.id)!;
         const nexus = s.structures.find((st) => st.kind === 'nexus' && st.owner === p.id);
         expect(nexus, `${m.id} player ${p.id}`).toBeDefined();
-        expect(Math.abs(nexus!.x - warlord.x) + Math.abs(nexus!.y - warlord.y)).toBeLessThanOrEqual(6);
+        expect(Math.abs(nexus!.x - champ.x) + Math.abs(nexus!.y - champ.y)).toBeLessThanOrEqual(6);
       }
     }
   });
@@ -150,7 +153,7 @@ describe('economy and allegiance', () => {
     const s = duel();
     clearArea(s);
     s.structures = [{ x: 3, y: 3, kind: 'village', owner: null }];
-    const w = place(s, 0, WARLORD.id, 2, 3);
+    const w = place(s, 0, GAREN, 2, 3);
     expect(applyCommand(s, { type: 'unit', unitId: w.id, dest: { x: 3, y: 3 }, action: { kind: 'capture' } }).ok).toBe(true);
     expect(structureAt(s, 3, 3)!.owner).toBe(0);
     expect(incomeFor(s, 0)).toEqual({ mana: 10, vp: 25 });
@@ -163,7 +166,7 @@ describe('economy and allegiance', () => {
     const s = duel();
     clearArea(s);
     s.structures = [{ x: 5, y: 5, kind: 'nexus', owner: 0 }];
-    place(s, 0, WARLORD.id, 0, 0);
+    place(s, 0, GAREN, 0, 0);
     s.players[0].mana = 1000;
     const locked = summonOptions(s, 0).find((o) => o.def.id === 'demacia-mageseeker')!;
     expect(locked.locked).toBeTruthy();
@@ -243,5 +246,82 @@ describe('turns and victory', () => {
 describe('data hookup', () => {
   it('resolves every unit def', () => {
     for (const list of Object.values(REGION_UNITS)) for (const d of list) expect(getDef(d.id)).toBe(d);
+  });
+});
+
+describe('champions and ultimates', () => {
+  it('spawns the locked-in champion and falls back to a default for unknown picks', () => {
+    const s = createGame({
+      mapId: 'fields-of-valor',
+      seed: 3,
+      players: [
+        { name: 'A', kind: 'human', regions: ['demacia', 'zaun', 'ionia'], champion: 'zaun-jinx' },
+        { name: 'B', kind: 'human', regions: ['noxus', 'bandle', 'shadow'], champion: 'nope' },
+      ],
+    });
+    expect(s.units.find((u) => u.owner === 0)!.defId).toBe('zaun-jinx');
+    expect(s.players[1].champion).toBe('noxus-darius');
+  });
+
+  it('executes with Demacian Justice, records first blood and goes on cooldown', () => {
+    const s = duel();
+    clearArea(s);
+    const g = place(s, 0, GAREN, 2, 2);
+    const foe = place(s, 1, 'noxus-legionnaire', 3, 2);
+    foe.hp = 6;
+    const res = applyCommand(s, { type: 'unit', unitId: g.id, dest: { x: 2, y: 2 }, action: { kind: 'ult', target: foe.id } });
+    expect(res.ok).toBe(true);
+    expect(foe.hp).toBe(1); // 3 + floor(4 / 2)
+    expect(g.ultCd).toBe(3);
+    expect(s.firstBlood).toBeFalsy();
+    applyCommand(s, { type: 'endTurn' });
+    applyCommand(s, { type: 'endTurn' });
+    expect(g.ultCd).toBe(2);
+    g.ultCd = 0;
+    const kill = applyCommand(s, { type: 'unit', unitId: g.id, dest: { x: 2, y: 2 }, action: { kind: 'ult', target: foe.id } });
+    expect(kill.events.some((e) => e.type === 'death' && e.firstBlood)).toBe(true);
+    expect(s.firstBlood).toBe(true);
+  });
+
+  it('rejects ultimates on cooldown or out of range', () => {
+    const s = duel();
+    clearArea(s);
+    const g = place(s, 0, GAREN, 2, 2);
+    const far = place(s, 1, 'noxus-legionnaire', 6, 2);
+    expect(applyCommand(s, { type: 'unit', unitId: g.id, dest: { x: 2, y: 2 }, action: { kind: 'ult', target: far.id } }).ok).toBe(false);
+    g.ultCd = 1;
+    place(s, 1, 'noxus-legionnaire', 3, 2);
+    expect(applyCommand(s, { type: 'unit', unitId: g.id, dest: { x: 2, y: 2 }, action: { kind: 'ult', target: far.id } }).ok).toBe(false);
+  });
+
+  it('hits every adjacent enemy with a quake ultimate', () => {
+    const s = duel();
+    clearArea(s);
+    const j = place(s, 0, 'demacia-jarvan-iv', 5, 5);
+    const a = place(s, 1, 'noxus-legionnaire', 5, 6);
+    const b = place(s, 1, 'noxus-legionnaire', 4, 5);
+    const c = place(s, 1, 'noxus-legionnaire', 8, 8);
+    expect(applyCommand(s, { type: 'unit', unitId: j.id, dest: { x: 5, y: 5 }, action: { kind: 'ult' } }).ok).toBe(true);
+    expect([a.hp, b.hp, c.hp]).toEqual([7, 7, 10]);
+  });
+
+  it('offers a respawn of your own champion when it has fallen', () => {
+    const s = duel();
+    clearArea(s);
+    s.structures = [{ x: 5, y: 5, kind: 'nexus', owner: 0 }];
+    place(s, 0, 'demacia-ranger', 0, 0);
+    const opt = summonOptions(s, 0).find((o) => o.def.id === GAREN);
+    expect(opt && !opt.locked).toBe(true);
+    expect(summonOptions(s, 0).some((o) => o.def.id === 'demacia-lux')).toBe(false);
+  });
+
+  it('migrates old Warlord saves to champions', () => {
+    const s = duel();
+    const old = JSON.parse(serialize(s));
+    for (const p of old.players) delete p.champion;
+    for (const u of old.units) u.defId = 'neutral-warlord';
+    const loaded = deserialize(JSON.stringify(old));
+    expect(loaded.players[1].champion).toBe('noxus-darius');
+    expect(loaded.units.map((u) => u.defId).sort()).toEqual([GAREN, 'noxus-darius']);
   });
 });

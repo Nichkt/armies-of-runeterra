@@ -8,6 +8,7 @@ import {
   attackTargets,
   canCaptureAt,
   currentPlayer,
+  dist,
   healTargets,
   idx,
   incomeFor,
@@ -16,7 +17,10 @@ import {
   summonTiles,
   terrainAt,
   unitAt,
-  unitById,
+  ultArea,
+  ultReady,
+  ultTargets,
+  ultUsefulHere,
 } from '../core/queries';
 import type { Command, GameEvent, GameState, Point, Unit, UnitDef } from '../core/types';
 import { REGIONS } from '../data/regions';
@@ -40,9 +44,13 @@ type Mode =
   | { kind: 'selected'; unit: Unit }
   | { kind: 'moved'; unit: Unit; dest: Point }
   | { kind: 'summon'; def: UnitDef }
+  | { kind: 'ult'; unit: Unit; dest: Point }
+  | { kind: 'inspect'; unit: Unit }
   | { kind: 'locked' };
 
-const STRUCT_NAME = { nexus: 'Nexus', village: 'Village', hexgate: 'Hexgate' } as const;
+const STRUCT_NAME = { nexus: 'Nexus', village: 'Turret', hexgate: 'Inhibitor' } as const;
+const MULTI_KILL = ['', '', 'DOUBLE KILL!', 'TRIPLE KILL!', 'QUADRA KILL!', 'PENTAKILL!'];
+const EPIC: Record<string, string> = { 'neutral-baron-nashor': 'Baron Nashor', 'neutral-elemental-drake': 'The Elemental Drake', 'neutral-rift-herald': 'The Rift Herald' };
 
 export class GameScreen {
   private state: GameState;
@@ -59,14 +67,22 @@ export class GameScreen {
     actions: HTMLElement;
     endBtn: HTMLButtonElement;
     summonBtn: HTMLButtonElement;
+    readyBtn: HTMLButtonElement;
   };
+  private showReady = false;
+  /** Units the player skipped this turn (Civ "skip"): cycled to last. */
+  private skipped = new Set<number>();
   private destroyed = false;
-  private cycleIndex = 0;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
   private drag: { x: number; y: number; camX: number; camY: number; moved: boolean } | null = null;
   private settings = storage.settings();
   private gameOverShown = false;
   private pendingEndTurn = false;
+  private turnKills = new Map<number, number>();
+  private banners: { text: string; sub: string; tone: string }[] = [];
+  private bannerBusy = false;
+  private bannerEl!: HTMLElement;
+  private compassEl!: HTMLElement;
 
   constructor(root: HTMLElement, state: GameState, hooks: GameHooks) {
     this.root = root;
@@ -93,24 +109,44 @@ export class GameScreen {
   private build(): void {
     clear(this.root);
     const canvas = h('canvas', { class: 'board-canvas', 'data-testid': 'board' });
-    const endBtn = button('End Turn (E)', () => this.requestEndTurn(), 'primary', { 'data-testid': 'end-turn' });
+    const endBtn = button('End Turn (E)', () => (this.isHumanTurn() && this.readyUnits().length && this.mode.kind !== 'locked' ? this.selectNext() : this.requestEndTurn()), 'primary turn-btn', { 'data-testid': 'end-turn' });
     const summonBtn = button('Summon (S)', () => this.openSummon(), '', { 'data-testid': 'summon' });
+    const readyBtn = button('Ready units', () => this.toggleReady(), 'ready-toggle', {
+      'data-testid': 'ready-units',
+      title: "Mark every unit that hasn't moved or acted this turn (Enter)",
+    });
     const top = h('div', { class: 'hud-stats' });
     const actions = h('div', { class: 'actionbar' });
     const info = h('section', { class: 'panel info' });
     const allegiance = h('section', { class: 'panel allegiance' });
     const players = h('section', { class: 'panel players' });
     const log = h('section', { class: 'panel log' });
+    this.bannerEl = h('div', { class: 'announcer', 'data-testid': 'announcer', 'aria-live': 'polite' });
+    const compass = h('span', { class: 'compass', title: 'Board angle', 'data-testid': 'compass' });
+    const zoomBy = (f: number) => this.renderer.zoomAt(f, this.renderer.canvas.clientWidth / 2, this.renderer.canvas.clientHeight / 2);
+    const view = h(
+      'div',
+      { class: 'view-controls' },
+      button('\u27F2', () => this.rotateView(-1), '', { title: 'Rotate board left ([ or Q)', 'aria-label': 'Rotate board left', 'data-testid': 'rotate-left' }),
+      compass,
+      button('\u27F3', () => this.rotateView(1), '', { title: 'Rotate board right (])', 'aria-label': 'Rotate board right', 'data-testid': 'rotate-right' }),
+      button('+', () => zoomBy(1.15), '', { title: 'Zoom in', 'aria-label': 'Zoom in' }),
+      button('\u2212', () => zoomBy(1 / 1.15), '', { title: 'Zoom out', 'aria-label': 'Zoom out' }),
+      button('\u2302', () => this.renderer.fit(), '', { title: 'Re-centre map (Home)', 'aria-label': 'Re-centre map' }),
+    );
+    this.compassEl = compass;
     const screen = h(
       'div',
       { class: 'game' },
-      h('header', { class: 'topbar' }, top, h('div', { class: 'top-buttons' }, summonBtn, endBtn, button('Menu', () => this.openMenu(), '', { 'data-testid': 'menu' }))),
-      h('div', { class: 'game-main' }, h('div', { class: 'board' }, canvas, actions), h('aside', { class: 'side' }, info, allegiance, players, log)),
+      h('header', { class: 'topbar' }, top, h('div', { class: 'top-buttons' }, readyBtn, summonBtn, endBtn, button('Menu', () => this.openMenu(), '', { 'data-testid': 'menu' }))),
+      h('div', { class: 'game-main' }, h('div', { class: 'board' }, canvas, this.bannerEl, view, actions), h('aside', { class: 'side' }, info, allegiance, players, log)),
     );
     this.root.append(screen);
-    this.els = { top, info, allegiance, players, log, actions, endBtn, summonBtn };
+    this.els = { top, info, allegiance, players, log, actions, endBtn, summonBtn, readyBtn };
     this.renderer = new Renderer(canvas, this.state);
     this.renderer.speed = this.settings.animSpeed;
+    if (this.settings.rotation) this.renderer.rotate(this.settings.rotation);
+    this.updateCompass();
 
     canvas.addEventListener('mousemove', (e) => this.onMouseMove(e));
     canvas.addEventListener('mouseleave', () => {
@@ -127,7 +163,10 @@ export class GameScreen {
     });
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      this.cancel();
+      const t = this.renderer.tileAt(e.clientX, e.clientY);
+      if (t && this.rightClickCommand(t)) return;
+      if (this.mode.kind === 'selected' || this.mode.kind === 'inspect') this.setMode({ kind: 'idle' });
+      else this.cancel();
     });
     canvas.addEventListener(
       'wheel',
@@ -151,15 +190,25 @@ export class GameScreen {
     this.els.top.append(
       h('span', { class: 'chip', style: `--c:${p.color}` }, h('span', { class: 'dot' }), p.name, p.kind === 'ai' ? h('small', {}, ` (AI ${p.aiLevel})`) : null),
       h('span', { class: 'stat', title: 'Round / turn limit' }, `Round ${s.round}/${s.turnLimit}`),
-      h('span', { class: 'stat mana', title: 'Mana (+income next turn)', 'data-testid': 'mana' }, `◆ ${p.mana}`, h('small', {}, ` +${inc.mana}`)),
+      h('span', { class: 'stat mana', title: 'Gold (+income next turn)', 'data-testid': 'mana' }, `🪙 ${p.mana}`, h('small', {}, ` +${inc.mana}`)),
       h('span', { class: 'stat vp', title: 'Victory points (+per turn)' }, `★ ${p.vp}`, s.objective.kind === 'standard' ? h('small', {}, ` / ${s.vpTarget}`) : null),
       h('span', { class: 'objective', title: 'Objective' }, this.objectiveText()),
     );
     this.els.endBtn.disabled = !human || s.status !== 'playing';
+    const waiting = human ? this.readyUnits().length : 0;
+    this.els.endBtn.textContent = waiting ? `Next unit \u25B8 (${waiting})` : 'End Turn (E)';
+    this.els.endBtn.title = waiting ? `${waiting} unit${waiting > 1 ? 's need' : ' needs'} orders. Click to select the next one, or press E to end the turn anyway.` : 'All units have orders. End your turn.';
+    this.els.endBtn.classList.toggle('ready-to-end', human && !waiting && s.status === 'playing');
     this.els.summonBtn.disabled = !human || s.status !== 'playing';
+    const ready = human ? this.readyUnits().length : 0;
+    this.els.readyBtn.disabled = !human || s.status !== 'playing';
+    this.els.readyBtn.textContent = `Ready units: ${ready}`;
+    this.els.readyBtn.classList.toggle('on', this.showReady);
+    this.els.readyBtn.setAttribute('aria-pressed', String(this.showReady));
+    this.renderer.showReady = this.showReady && human;
 
     clear(this.els.allegiance);
-    this.els.allegiance.append(h('h3', {}, `${p.name}: Allegiance`));
+    this.els.allegiance.append(h('h3', {}, `${p.name}: Mastery`));
     for (const r of p.regions) {
       const lvl = allegianceLevel(p, r);
       const pts = p.allegiance[r] ?? 0;
@@ -177,7 +226,7 @@ export class GameScreen {
     }
 
     clear(this.els.players);
-    this.els.players.append(h('h3', {}, 'Commanders'));
+    this.els.players.append(h('h3', {}, 'Summoners'));
     for (const pl of s.players) {
       const units = s.units.filter((u) => u.owner === pl.id).length;
       const structs = s.structures.filter((st) => st.owner === pl.id).length;
@@ -194,7 +243,7 @@ export class GameScreen {
     }
 
     clear(this.els.log);
-    this.els.log.append(h('h3', {}, 'Chronicle'));
+    this.els.log.append(h('h3', {}, 'Match Log'));
     const list = h('div', { class: 'log-list' });
     for (const line of s.log.slice(-40)) list.append(h('div', {}, line));
     this.els.log.append(list);
@@ -223,7 +272,8 @@ export class GameScreen {
     const el = this.els.info;
     clear(el);
     const s = this.state;
-    const tile = this.renderer.hover ?? (this.mode.kind === 'selected' || this.mode.kind === 'moved' ? this.mode.unit : null);
+    const m = this.mode;
+    const tile = this.renderer.hover ?? (m.kind === 'selected' || m.kind === 'moved' || m.kind === 'inspect' ? m.unit : null);
     if (!tile) {
       el.append(h('h3', {}, 'Battlefield'), h('p', { class: 'muted' }, 'Hover a tile or unit for details. Click your units to command them.'));
       return;
@@ -247,7 +297,7 @@ export class GameScreen {
               {},
               h('b', {}, STRUCT_NAME[st.kind]),
               ` · ${st.owner === null ? 'unclaimed' : s.players[st.owner].name}`,
-              h('div', { class: 'muted' }, st.kind === 'nexus' ? 'Summon units here. +20 mana, +50 VP per turn.' : st.kind === 'village' ? '+10 mana, +25 VP per turn.' : 'Teleport between your Hexgates. +15 mana, +75 VP per turn.'),
+              h('div', { class: 'muted' }, st.kind === 'nexus' ? 'Summon units here. +20 gold, +50 VP per turn.' : st.kind === 'village' ? '+10 gold, +25 VP per turn.' : 'Teleport between your Inhibitors. +15 gold, +75 VP per turn.'),
             )
           : null,
       ),
@@ -269,8 +319,8 @@ export class GameScreen {
         h(
           'div',
           {},
-          h('div', { class: 'unit-name' }, def.name, unit.boss ? h('span', { class: 'boss-tag' }, ' CHAMPION') : null),
-          h('div', { class: 'muted' }, `${def.tier ? `${reg.name} · tier ${def.tier}` : 'Commander'} · ${owner.name}`),
+          h('div', { class: 'unit-name' }, def.name, unit.boss ? h('span', { class: 'boss-tag' }, ' BOSS') : null),
+          h('div', { class: 'muted' }, `${def.tier ? `${reg.name} · tier ${def.tier}` : `${def.title ?? 'Champion'}`} · ${owner.name}`),
           h('div', { class: 'hpbar' }, h('span', { style: `width:${unit.hp * 10}%` }), h('em', {}, `${unit.hp}/10 HP`)),
         ),
       ),
@@ -290,6 +340,16 @@ export class GameScreen {
             def.abilities.map((a) => h('span', { class: 'ability', title: ABILITY_INFO[a].text }, ABILITY_INFO[a].name)),
           )
         : null,
+      def.ult
+        ? h(
+            'div',
+            { class: 'ult-line', title: def.ult.text },
+            h('b', {}, `R · ${def.ult.name}`),
+            ultReady(unit) ? h('span', { class: 'ult-ready' }, ' READY') : h('span', { class: 'muted' }, ` cooldown ${unit.ultCd} turn${unit.ultCd === 1 ? '' : 's'}`),
+            h('div', { class: 'muted small' }, def.ult.text),
+          )
+        : null,
+      unit.kills ? h('div', { class: 'muted' }, `Kills: ${unit.kills}`) : null,
       unit.acted && unit.owner === this.state.current ? h('div', { class: 'muted' }, 'Has acted this turn.') : null,
     );
   }
@@ -315,13 +375,32 @@ export class GameScreen {
       const def = getDef(m.unit.defId);
       el.append(h('span', { class: 'action-title' }, def.name));
       if (canCaptureAt(this.state, m.unit, m.dest)) el.append(button('Capture (C)', () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', { 'data-testid': 'capture' }));
+      const ult = this.ultOption(m.unit, m.dest);
+      if (ult) el.append(button(`R · ${def.ult!.name}`, () => this.tryUlt(), 'ult', { 'data-testid': 'ult', title: def.ult!.text }));
+      const moved = m.dest.x !== m.unit.x || m.dest.y !== m.unit.y;
       if (this.renderer.highlights.attack.size) el.append(h('span', { class: 'hint' }, 'Click a red target to attack'));
+      else if (def.maxRange > 1 && moved && def.abilities.includes('siege')) el.append(h('span', { class: 'hint warn' }, "Siege: can't fire after moving"));
+      else if (def.maxRange > 1) el.append(h('span', { class: 'hint' }, `No targets in range (${def.minRange}\u2013${def.maxRange})`));
       if (this.renderer.highlights.heal.size) el.append(h('span', { class: 'hint' }, 'Click a green ally to mend'));
       el.append(button('Wait (W)', () => this.commit(m.unit, m.dest, { kind: 'wait' }), '', { 'data-testid': 'wait' }));
       el.append(button('Cancel (Esc)', () => this.cancel()));
-    } else if (m.kind === 'selected') {
-      el.append(h('span', { class: 'hint' }, 'Click a blue tile to move, a red enemy to attack, or the unit itself to act in place.'));
+    } else if (m.kind === 'ult') {
+      const u = getDef(m.unit.defId).ult!;
+      el.append(h('span', { class: 'action-title' }, u.name));
+      el.append(h('span', { class: 'hint' }, 'Click a purple target to cast. Hover to preview the area.'));
       el.append(button('Cancel (Esc)', () => this.cancel()));
+    } else if (m.kind === 'selected') {
+      const def = getDef(m.unit.defId);
+      el.append(h('span', { class: 'action-title' }, def.name));
+      el.append(h('span', { class: 'hint' }, 'Click (or right-click) a blue tile to move, a red enemy to attack, or the unit itself to act in place.'));
+      el.append(button('Fortify (F)', () => this.fortify(), '', { 'data-testid': 'fortify', title: 'End this unit\'s turn where it stands' }));
+      el.append(button('Skip (Space)', () => this.skipUnit(), '', { 'data-testid': 'skip', title: 'Come back to this unit later' }));
+      el.append(button('Cancel (Esc)', () => this.cancel()));
+    } else if (m.kind === 'inspect') {
+      const def = getDef(m.unit.defId);
+      el.append(h('span', { class: 'action-title' }, def.name));
+      el.append(h('span', { class: 'hint' }, 'Threat range: orange = where it can move, red = where it can strike this turn.'));
+      el.append(button('Close (Esc)', () => this.setMode({ kind: 'idle' })));
     } else if (m.kind === 'summon') {
       el.append(h('span', { class: 'hint' }, `Place ${m.def.name} on a gold tile.`));
       el.append(button('Cancel (Esc)', () => this.cancel()));
@@ -361,6 +440,13 @@ export class GameScreen {
       }
       hl.attack = atk;
       hl.heal = heal;
+      hl.range = this.rangeFrom(u, u, false);
+    } else if (mode.kind === 'inspect') {
+      const u = mode.unit;
+      hl.selected = { x: u.x, y: u.y };
+      const t = this.threatOf(u);
+      hl.threatMove = t.move;
+      hl.threat = t.strike;
     } else if (mode.kind === 'moved') {
       const u = mode.unit;
       const p = mode.dest;
@@ -370,10 +456,18 @@ export class GameScreen {
       for (const t of attackTargets(s, ghost, p, moved)) hl.attack.add(idx(s, t.x, t.y));
       for (const t of healTargets(s, ghost, p)) hl.heal.add(idx(s, t.x, t.y));
       if (canCaptureAt(s, u, p)) hl.capture.add(idx(s, p.x, p.y));
+      hl.range = this.rangeFrom(u, p, moved);
       const route = pathTo(s, u, p);
-      if (route && !route.teleport) hl.path = route.path;
+      if (route && !route.teleport) {
+        hl.path = route.path;
+        hl.pathNote = this.mpNote(u, p);
+      }
     } else if (mode.kind === 'summon') {
       for (const t of summonTiles(s, s.current, mode.def)) hl.summon.add(idx(s, t.x, t.y));
+    } else if (mode.kind === 'ult') {
+      hl.selected = mode.dest;
+      const ghost = { ...mode.unit, x: mode.dest.x, y: mode.dest.y };
+      for (const t of ultTargets(s, ghost, mode.dest)) hl.ult.add(idx(s, t.x, t.y));
     }
     this.renderer.highlights = hl;
     this.updateInfo();
@@ -383,7 +477,134 @@ export class GameScreen {
   private cancel(): void {
     const m = this.mode;
     if (m.kind === 'moved') this.setMode({ kind: 'selected', unit: m.unit });
-    else if (m.kind === 'selected' || m.kind === 'summon') this.setMode({ kind: 'idle' });
+    else if (m.kind === 'ult') this.setMode({ kind: 'moved', unit: m.unit, dest: m.dest });
+    else if (m.kind === 'selected' || m.kind === 'summon' || m.kind === 'inspect') this.setMode({ kind: 'idle' });
+  }
+
+  /** Tiles a ranged unit could fire on from `from` (empty for melee, or siege units that moved). */
+  private rangeFrom(unit: Unit, from: Point, moved: boolean): Set<number> {
+    const def = getDef(unit.defId);
+    const out = new Set<number>();
+    if (def.maxRange <= 1 || (moved && def.abilities.includes('siege'))) return out;
+    this.addRing(out, from, def.minRange, def.maxRange);
+    return out;
+  }
+
+  private addRing(out: Set<number>, from: Point, min: number, max: number): void {
+    const s = this.state;
+    for (let dy = -max; dy <= max; dy++) {
+      for (let dx = -max; dx <= max; dx++) {
+        const d = Math.abs(dx) + Math.abs(dy);
+        const x = from.x + dx;
+        const y = from.y + dy;
+        if (d < min || d > max || x < 0 || y < 0 || x >= s.width || y >= s.height) continue;
+        out.add(idx(s, x, y));
+      }
+    }
+  }
+
+  /** Where a unit can move, and every tile it could strike this turn (move + attack). */
+  private threatOf(unit: Unit): { move: Set<number>; strike: Set<number> } {
+    const s = this.state;
+    const def = getDef(unit.defId);
+    const move = new Set(reachable(s, unit).keys());
+    const strike = new Set<number>();
+    const siege = def.abilities.includes('siege');
+    for (const k of move) {
+      const p = { x: k % s.width, y: Math.floor(k / s.width) };
+      if (siege && (p.x !== unit.x || p.y !== unit.y)) continue;
+      this.addRing(strike, p, Math.max(1, def.minRange), Math.max(1, def.maxRange));
+    }
+    return { move, strike };
+  }
+
+  /** "2 MP left" note for the end of a planned path. */
+  private mpNote(unit: Unit, dest: Point): string {
+    const node = reachable(this.state, unit).get(idx(this.state, dest.x, dest.y));
+    if (!node || node.teleport) return '';
+    const left = getDef(unit.defId).move - node.cost;
+    return left > 0 ? `${left} MP left` : 'No MP left';
+  }
+
+  /** Civ-style right-click: move to / attack / mend the clicked tile directly. */
+  private rightClickCommand(t: Point): boolean {
+    if (!this.isHumanTurn()) return false;
+    const m = this.mode;
+    if (m.kind !== 'selected' && m.kind !== 'moved') return false;
+    const hl = this.renderer.highlights;
+    const k = idx(this.state, t.x, t.y);
+    const clicked = unitAt(this.state, t.x, t.y);
+    if (clicked && (hl.attack.has(k) || hl.heal.has(k))) {
+      this.clickTile(t);
+      return true;
+    }
+    if (m.kind === 'selected' && hl.move.has(k)) {
+      this.setMode({ kind: 'moved', unit: m.unit, dest: t });
+      return true;
+    }
+    return false;
+  }
+
+  /** Selects the nearest unit that still needs orders (skipped units last) and pans to it. */
+  private selectNext(near?: Point): boolean {
+    if (!this.isHumanTurn() || this.mode.kind === 'locked') return false;
+    let ready = this.readyUnits().filter((u) => !this.skipped.has(u.id));
+    if (!ready.length) {
+      this.skipped.clear();
+      ready = this.readyUnits();
+    }
+    if (!ready.length) {
+      this.setMode({ kind: 'idle' });
+      return false;
+    }
+    const cur = this.mode.kind === 'selected' || this.mode.kind === 'moved' ? this.mode.unit : null;
+    const from = near ?? cur ?? ready[0];
+    const pool = ready.length > 1 && cur ? ready.filter((u) => u.id !== cur.id) : ready;
+    pool.sort((a, b) => dist(a, from) - dist(b, from) || a.id - b.id);
+    const u = pool[0];
+    this.renderer.focus(u);
+    this.setMode({ kind: 'selected', unit: u });
+    return true;
+  }
+
+  /** Civ "skip turn" for this unit: move on to the next one, coming back to it last. */
+  private skipUnit(): void {
+    const m = this.mode;
+    if (m.kind === 'selected' || m.kind === 'moved') {
+      this.skipped.add(m.unit.id);
+      if (this.readyUnits().every((u) => this.skipped.has(u.id))) toast('Every remaining unit has been skipped. Press E to end the turn.');
+    }
+    this.selectNext();
+  }
+
+  /** Civ "fortify": end this unit's turn without moving (or at its planned destination). */
+  private fortify(): boolean {
+    const m = this.mode;
+    if (m.kind === 'selected') return void this.commit(m.unit, { x: m.unit.x, y: m.unit.y }, { kind: 'wait' }), true;
+    if (m.kind === 'moved') return void this.commit(m.unit, m.dest, { kind: 'wait' }), true;
+    return false;
+  }
+
+  /** 'cast' for self-centred ults usable here, 'target' when an enemy is in reach, else null. */
+  private ultOption(unit: Unit, dest: Point): 'cast' | 'target' | null {
+    const def = getDef(unit.defId);
+    if (!def.ult || !ultReady(unit)) return null;
+    const ghost = { ...unit, x: dest.x, y: dest.y };
+    if (def.ult.kind === 'quake' || def.ult.kind === 'mend') return ultUsefulHere(this.state, ghost, dest) ? 'cast' : null;
+    return ultTargets(this.state, ghost, dest).length ? 'target' : null;
+  }
+
+  private tryUlt(): void {
+    const m = this.mode;
+    if (m.kind !== 'moved') return;
+    const opt = this.ultOption(m.unit, m.dest);
+    if (!opt) {
+      const def = getDef(m.unit.defId);
+      if (def.ult) toast(ultReady(m.unit) ? `${def.ult.name} has nothing to hit from here.` : `${def.ult.name} is on cooldown (${m.unit.ultCd}).`);
+      return;
+    }
+    if (opt === 'cast') void this.commit(m.unit, m.dest, { kind: 'ult' });
+    else this.setMode({ kind: 'ult', unit: m.unit, dest: m.dest });
   }
 
   private movedDistance(unit: Unit, dest: Point): number {
@@ -436,14 +657,46 @@ export class GameScreen {
     const prev = this.renderer.hover;
     if (t?.x === prev?.x && t?.y === prev?.y) return;
     this.renderer.hover = t;
-    if (this.mode.kind === 'selected' && t) {
-      const k = idx(this.state, t.x, t.y);
-      if (this.renderer.highlights.move.has(k)) {
-        const route = pathTo(this.state, this.mode.unit, t);
-        this.renderer.highlights.path = route && !route.teleport ? route.path : [];
-      } else this.renderer.highlights.path = [];
+    if (this.mode.kind === 'ult') {
+      const m = this.mode;
+      const hl = this.renderer.highlights;
+      const target = t && hl.ult.has(idx(this.state, t.x, t.y)) ? unitAt(this.state, t.x, t.y) : null;
+      hl.attack = new Set(target ? ultArea(this.state, { ...m.unit, x: m.dest.x, y: m.dest.y }, m.dest, target).map((p) => idx(this.state, p.x, p.y)) : []);
     }
+    this.hoverPreview(t);
     this.updateInfo();
+  }
+
+  /** Civ-style previews while a unit is selected: path, MP left, attack range and combat odds. */
+  private hoverPreview(t: Point | null): void {
+    const m = this.mode;
+    const hl = this.renderer.highlights;
+    hl.preview = null;
+    if (m.kind !== 'selected' && m.kind !== 'moved') return;
+    const s = this.state;
+    const u = m.unit;
+    const k = t ? idx(s, t.x, t.y) : -1;
+    const target = t ? unitAt(s, t.x, t.y) : null;
+    let from: Point | null = m.kind === 'moved' ? m.dest : null;
+    if (t && target && hl.attack.has(k)) {
+      from ??= this.bestAttackTile(u, target);
+      if (from) {
+        const f = previewAttack(s, u, from, target, this.movedDistance(u, from));
+        hl.preview = { at: t, dealt: f.dealt, taken: f.taken, lethal: f.dealt >= target.hp, dies: f.taken >= u.hp };
+      }
+    } else if (t && target && hl.heal.has(k)) from ??= this.bestHealTile(u, target);
+    else if (m.kind === 'selected' && t && hl.move.has(k)) from = t;
+    if (m.kind === 'moved') return;
+    if (!from) {
+      hl.path = [];
+      hl.pathNote = '';
+      hl.range = this.rangeFrom(u, u, false);
+      return;
+    }
+    const route = pathTo(s, u, from);
+    hl.path = route && !route.teleport ? route.path : [];
+    hl.pathNote = hl.path.length > 1 ? this.mpNote(u, from) : '';
+    hl.range = this.rangeFrom(u, from, from.x !== u.x || from.y !== u.y);
   }
 
   private onClick(e: MouseEvent): void {
@@ -464,6 +717,11 @@ export class GameScreen {
     if (m.kind === 'summon') {
       if (hl.summon.has(k)) void this.run({ type: 'summon', at: t, defId: m.def.id });
       else this.setMode({ kind: 'idle' });
+      return;
+    }
+    if (m.kind === 'ult') {
+      if (clicked && hl.ult.has(k)) return void this.commit(m.unit, m.dest, { kind: 'ult', target: clicked.id });
+      this.setMode({ kind: 'moved', unit: m.unit, dest: m.dest });
       return;
     }
     if (m.kind === 'moved') {
@@ -489,14 +747,22 @@ export class GameScreen {
       }
       if (hl.move.has(k)) return this.setMode({ kind: 'moved', unit: m.unit, dest: t });
       if (clicked && clicked.owner === s.current && !clicked.acted) return this.setMode({ kind: 'selected', unit: clicked });
+      if (clicked) return this.setMode({ kind: 'inspect', unit: clicked });
+      const own = structureAt(s, t.x, t.y);
+      if (own && own.kind === 'nexus' && own.owner === s.current) return this.openSummon();
       this.setMode({ kind: 'idle' });
       return;
     }
-    // idle
+    // idle / inspect
     if (clicked && clicked.owner === s.current && !clicked.acted) {
       this.setMode({ kind: 'selected', unit: clicked });
       return;
     }
+    if (clicked && !(m.kind === 'inspect' && m.unit.id === clicked.id)) {
+      this.setMode({ kind: 'inspect', unit: clicked });
+      return;
+    }
+    if (m.kind === 'inspect') this.setMode({ kind: 'idle' });
     const st = structureAt(s, t.x, t.y);
     if (st && st.kind === 'nexus' && st.owner === s.current) {
       this.openSummon();
@@ -531,6 +797,9 @@ export class GameScreen {
       if (this.pendingEndTurn) {
         this.pendingEndTurn = false;
         this.requestEndTurn();
+      } else if (this.settings.autoSelect && this.state.status === 'playing') {
+        const actor = cmd.type === 'unit' ? cmd.dest : cmd.type === 'summon' ? cmd.at : undefined;
+        if (!this.selectNext(actor) && cmd.type === 'unit') toast('All units have orders. Press E to end your turn.');
       }
     }
     return true;
@@ -538,11 +807,67 @@ export class GameScreen {
 
   private afterEvents(events: GameEvent[]): void {
     storage.autosave(this.state);
-    for (const e of events) {
-      if (e.type === 'eliminated') toast(`${this.state.players[e.player].name} has been eliminated!`, 3000);
-    }
+    this.announce(events);
     this.refresh();
     if (this.state.status === 'ended') this.showGameOver();
+  }
+
+  /** League-style announcer: first blood, multi-kills, champion kills, epic monsters, turrets and aces. */
+  private announce(events: GameEvent[]): void {
+    const s = this.state;
+    const name = (p: number) => s.players[p]?.name ?? 'Someone';
+    const humans = s.players.filter((p) => p.kind === 'human');
+    const me = humans.length === 1 ? humans[0].id : null;
+    for (const e of events) {
+      if (e.type === 'turn') this.turnKills.clear();
+      else if (e.type === 'ult') {
+        const u = s.units.find((x) => x.id === e.unitId);
+        this.queueBanner(e.name.toUpperCase(), u ? `${getDef(u.defId).name} unleashes their ultimate` : '', 'ult');
+      } else if (e.type === 'death' && e.by !== null && e.by !== e.owner) {
+        const victim = getDef(e.defId);
+        const n = (this.turnKills.get(e.by) ?? 0) + 1;
+        this.turnKills.set(e.by, n);
+        const tone = me === null ? 'neutral' : e.by === me ? 'good' : e.owner === me ? 'bad' : 'neutral';
+        if (e.firstBlood) this.queueBanner('FIRST BLOOD!', `${name(e.by)} drew first blood`, tone);
+        if (EPIC[e.defId]) this.queueBanner(`${EPIC[e.defId].toUpperCase()} HAS BEEN SLAIN`, `${name(e.by)} claims the buff`, tone);
+        else if (victim.archetype === 'commander') {
+          const head = me === null ? `${victim.name.toUpperCase()} HAS BEEN SLAIN` : e.owner === me ? 'YOUR CHAMPION HAS BEEN SLAIN' : e.by === me ? 'YOU HAVE SLAIN AN ENEMY' : 'AN ENEMY HAS BEEN SLAIN';
+          this.queueBanner(head, `${name(e.by)} took down ${name(e.owner)}'s ${victim.name}`, tone);
+        }
+        if (n >= 2) this.queueBanner(MULTI_KILL[Math.min(5, n)], `${name(e.by)} is on a rampage`, tone);
+      } else if (e.type === 'capture' && e.prev !== null && e.prev !== e.owner) {
+        const what = e.kind === 'village' ? 'TURRET' : e.kind === 'hexgate' ? 'INHIBITOR' : 'NEXUS';
+        const tone = me === null ? 'neutral' : e.owner === me ? 'good' : e.prev === me ? 'bad' : 'neutral';
+        this.queueBanner(e.kind === 'village' ? `${what} DESTROYED` : `${what} TAKEN`, `${name(e.owner)} seized ${name(e.prev)}'s ${what.toLowerCase()}`, tone);
+      } else if (e.type === 'eliminated') {
+        this.queueBanner('ACE!', `${name(e.player)} has been eliminated`, e.player === me ? 'bad' : 'good');
+      }
+    }
+  }
+
+  private queueBanner(text: string, sub: string, tone: string): void {
+    this.banners.push({ text, sub, tone });
+    if (!this.bannerBusy) this.nextBanner();
+  }
+
+  private nextBanner(): void {
+    const b = this.banners.shift();
+    if (!b || this.destroyed) {
+      this.bannerBusy = false;
+      return;
+    }
+    this.bannerBusy = true;
+    const el = h('div', { class: `banner ${b.tone}` }, h('div', { class: 'banner-text' }, b.text), b.sub ? h('div', { class: 'banner-sub' }, b.sub) : null);
+    clear(this.bannerEl);
+    this.bannerEl.append(el);
+    const hold = this.renderer.speed === 0 ? 700 : 1500 / Math.max(1, this.renderer.speed);
+    setTimeout(() => {
+      el.classList.add('out');
+      setTimeout(() => {
+        el.remove();
+        this.nextBanner();
+      }, 250);
+    }, hold);
   }
 
   private requestEndTurn(): void {
@@ -596,9 +921,14 @@ export class GameScreen {
     if (humans > 1 || (initial && this.state.round > 1)) await this.handoff();
     if (this.destroyed) return;
     this.mode = { kind: 'idle' };
+    this.skipped.clear();
     this.refresh();
-    const warlord = this.state.units.find((u) => u.owner === p.id && !u.acted);
-    if (warlord) this.renderer.focus(warlord);
+    const mine = this.state.units.filter((u) => u.owner === p.id && !u.acted);
+    const champ = mine.find((u) => getDef(u.defId).archetype === 'commander') ?? mine[0];
+    if (champ) {
+      this.renderer.focus(champ);
+      if (this.settings.autoSelect) this.setMode({ kind: 'selected', unit: champ });
+    }
   }
 
   private handoff(): Promise<void> {
@@ -610,7 +940,7 @@ export class GameScreen {
         { class: 'handoff', style: `--c:${p.color}` },
         h('div', { class: 'handoff-banner' }, `Round ${this.state.round}`),
         h('h2', {}, `${p.name}, take command`),
-        h('p', { class: 'muted' }, `Mana ${p.mana} · VP ${p.vp}`),
+        h('p', { class: 'muted' }, `Gold ${p.mana} · VP ${p.vp}`),
         button('Begin Turn', () => {
           close();
           resolve();
@@ -660,13 +990,13 @@ export class GameScreen {
     const box = h(
       'div',
       { class: 'gameover', 'data-testid': 'gameover' },
-      h('h2', {}, humanWon ? 'Victory!' : s.players.some((p) => p.kind === 'human') ? 'Defeat' : 'Battle Over'),
+      h('h2', { class: humanWon ? 'victory' : 'defeat' }, humanWon ? 'VICTORY' : s.players.some((p) => p.kind === 'human') ? 'DEFEAT' : 'Match Over'),
       h('p', { class: 'big' }, `${names} ${s.winners.length > 1 ? 'win' : 'wins'}.`),
       h('p', { class: 'muted' }, s.winReason),
       h(
         'table',
         { class: 'scores' },
-        h('tr', {}, h('th', {}, 'Commander'), h('th', {}, 'VP'), h('th', {}, 'Units'), h('th', {}, 'Status')),
+        h('tr', {}, h('th', {}, 'Summoner'), h('th', {}, 'Champion'), h('th', {}, 'VP'), h('th', {}, 'Units'), h('th', {}, 'Status')),
         [...s.players]
           .sort((a, b) => b.vp - a.vp)
           .map((p) =>
@@ -674,6 +1004,7 @@ export class GameScreen {
               'tr',
               {},
               h('td', {}, h('span', { class: 'dot', style: `background:${p.color}` }), ' ', p.name),
+              h('td', {}, getDef(p.champion).name),
               h('td', {}, String(p.vp)),
               h('td', {}, String(s.units.filter((u) => u.owner === p.id).length)),
               h('td', {}, s.winners.includes(p.id) ? 'Victor' : p.alive ? 'Standing' : 'Eliminated'),
@@ -695,22 +1026,22 @@ export class GameScreen {
     const s = this.state;
     const p = currentPlayer(s);
     if (!s.structures.some((st) => st.kind === 'nexus' && st.owner === p.id)) {
-      toast('You need to own a Nexus to summon. Capture one with your Warlord.');
+      toast('You need to own a Nexus to summon. Capture one with your champion.');
       return;
     }
     const opts = summonOptions(s, p.id);
     let close = () => {};
     const groups = new Map<string, typeof opts>();
     for (const o of opts) {
-      const key = o.def.tier === 0 ? 'Command' : REGIONS[o.def.region].name;
+      const key = o.def.tier === 0 ? 'Respawn your champion' : REGIONS[o.def.region].name;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(o);
     }
-    const body = h('div', { class: 'summon-panel', 'data-testid': 'summon-panel' }, h('h2', {}, 'Summon at a Nexus'), h('p', { class: 'muted' }, `Mana available: ${p.mana}. Summoning a region's highest unlocked unit raises your allegiance.`));
+    const body = h('div', { class: 'summon-panel', 'data-testid': 'summon-panel' }, h('h2', {}, 'Shop · Summon at a Nexus'), h('p', { class: 'muted' }, `Gold available: ${p.mana}. Summoning a region's highest unlocked unit raises your mastery.`));
     for (const [name, list] of groups) {
       const region = list[0].def.region;
       const lvl = region !== 'neutral' ? allegianceLevel(p, region) : null;
-      body.append(h('h3', { style: `color:${REGIONS[region].primary}` }, name, lvl !== null && list[0].def.tier !== 0 ? h('small', {}, ` · allegiance ${lvl}`) : null));
+      body.append(h('h3', { style: `color:${REGIONS[region].primary}` }, name, lvl !== null && list[0].def.tier !== 0 ? h('small', {}, ` · mastery ${lvl}`) : null));
       const grid = h('div', { class: 'summon-grid' });
       for (const o of list) {
         const d = o.def;
@@ -725,10 +1056,10 @@ export class GameScreen {
               class: `summon-card ${disabled ? 'disabled' : ''} ${raises ? 'raises' : ''}`,
               type: 'button',
               'data-unit': d.id,
-              title: o.locked ?? (!affordable ? 'Not enough mana' : tiles === 0 ? 'No free tile next to your Nexus' : d.lore),
+              title: o.locked ?? (!affordable ? 'Not enough gold' : tiles === 0 ? 'No free tile next to your Nexus' : d.lore),
               onclick: () => {
                 if (disabled) {
-                  toast(o.locked ?? (!affordable ? 'Not enough mana.' : 'No free tile next to your Nexus.'));
+                  toast(o.locked ?? (!affordable ? 'Not enough gold.' : 'No free tile next to your Nexus.'));
                   return;
                 }
                 close();
@@ -737,7 +1068,7 @@ export class GameScreen {
             },
             h('img', { src: unitIcon(d, p.color, 44), width: 44, height: 44, alt: '' }),
             h('span', { class: 'sc-name' }, d.name),
-            h('span', { class: 'sc-meta' }, o.locked ? `🔒 tier ${d.tier}` : `◆ ${d.cost}`, raises ? ' ▲' : ''),
+            h('span', { class: 'sc-meta' }, o.locked ? `🔒 tier ${d.tier}` : `🪙 ${d.cost}`, raises ? ' ▲' : ''),
             h('span', { class: 'sc-stats' }, `⚔${d.attack} ⛨${d.defense} ➶${d.move}${d.maxRange > 1 ? ` ◎${d.minRange}-${d.maxRange}` : ''}`),
           ),
         );
@@ -774,6 +1105,14 @@ export class GameScreen {
         storage.saveSettings(this.settings);
       },
     });
+    const autoSel = h('input', {
+      type: 'checkbox',
+      checked: this.settings.autoSelect,
+      onchange: (e: Event) => {
+        this.settings.autoSelect = (e.target as HTMLInputElement).checked;
+        storage.saveSettings(this.settings);
+      },
+    });
     const box = h(
       'div',
       { class: 'menu' },
@@ -788,12 +1127,13 @@ export class GameScreen {
         close();
         this.hooks.showRules();
       }),
-      button('Re-centre map (F)', () => {
+      button('Re-centre map (Home)', () => {
         this.renderer.fit();
         close();
       }),
       h('label', { class: 'setting' }, 'Animation speed ', speed),
       h('label', { class: 'setting' }, confirm, ' Confirm ending turn with idle units'),
+      h('label', { class: 'setting' }, autoSel, ' Auto-select the next unit after each action'),
       button('Quit to title', () => {
         storage.autosave(this.state);
         close();
@@ -843,18 +1183,34 @@ export class GameScreen {
         break;
       case 'f':
       case 'F':
+        if (!this.fortify()) r.fit();
+        break;
+      case 'Home':
         r.fit();
+        break;
+      case '[':
+      case 'q':
+      case 'Q':
+        this.rotateView(-1);
+        break;
+      case ']':
+        this.rotateView(1);
         break;
       case 'Escape':
         this.cancel();
         break;
       case ' ':
         e.preventDefault();
-        this.cycleUnits();
+        if (this.isHumanTurn() && this.mode.kind !== 'locked' && !this.readyUnits().length) toast('All units have acted. Press E to end your turn.');
+        else this.skipUnit();
+        break;
+      case 'Tab':
+        e.preventDefault();
+        this.selectNext();
         break;
       case 'Enter':
         e.preventDefault();
-        this.cueUnits();
+        this.toggleReady();
         break;
       case 'e':
       case 'E':
@@ -873,6 +1229,10 @@ export class GameScreen {
       case 'C':
         if (this.mode.kind === 'moved' && canCaptureAt(this.state, this.mode.unit, this.mode.dest)) void this.commit(this.mode.unit, this.mode.dest, { kind: 'capture' });
         break;
+      case 'r':
+      case 'R':
+        this.tryUlt();
+        break;
     }
   }
 
@@ -880,25 +1240,22 @@ export class GameScreen {
     return this.state.units.filter((u) => u.owner === this.state.current && !u.acted);
   }
 
-  private cycleUnits(): void {
-    if (!this.isHumanTurn() || this.mode.kind === 'locked') return;
-    const ready = this.readyUnits();
-    if (!ready.length) {
-      toast('All units have acted. Press E to end your turn.');
-      return;
-    }
-    this.cycleIndex = (this.cycleIndex + 1) % ready.length;
-    const u = ready[this.cycleIndex];
-    this.renderer.focus(u);
-    this.setMode({ kind: 'selected', unit: unitById(this.state, u.id)! });
+  /** Turns the board view a quarter turn and remembers the angle. */
+  private rotateView(steps: number): void {
+    this.renderer.rotate(steps);
+    this.settings.rotation = this.renderer.rotation;
+    storage.saveSettings(this.settings);
+    this.updateCompass();
   }
 
-  private cueUnits(): void {
-    const s = this.state;
-    const set = new Set(this.readyUnits().map((u) => idx(s, u.x, u.y)));
-    this.renderer.highlights.cue = set;
-    setTimeout(() => {
-      if (this.renderer.highlights.cue === set) this.renderer.highlights.cue = new Set();
-    }, 2000);
+  private updateCompass(): void {
+    this.compassEl.textContent = `${this.renderer.rotation * 90}\u00B0`;
+  }
+
+  private toggleReady(): void {
+    if (!this.isHumanTurn()) return;
+    this.showReady = !this.showReady;
+    if (this.showReady && !this.readyUnits().length) toast('All units have acted. Press E to end your turn.');
+    this.refresh();
   }
 }

@@ -1,14 +1,17 @@
-/** Per-unit model choices. Each entry draws one unit at the feet origin, facing right. */
+/** Per-unit model choices. Each entry builds one unit at the feet origin, facing +X. */
 import type { Shape, UnitDef } from '../../core/types';
+import { CHAMPION_LOOKS } from './champions';
 import { beast, bird, blob, brute, bug, crab, dragon, rider, serpent, spirit } from './creatures';
-import { human, yordle, type K } from './kit';
+import { box, glowBall, group, slab } from './base';
+import { human, yordle } from './kit';
 import { ballista, colossus, golem, mech, ship, sidekick } from './machines';
+import type { K } from './style';
 
 export type Draw = (k: K) => void;
 
 const L: Record<string, Draw> = {
+  ...CHAMPION_LOOKS,
   // ---------------------------------------------------------------- neutral
-  warlord: (k) => human(k, { armor: 2, tabard: true, cape: true, head: 'crown', hair: '#4a3020', weapon: 'greatsword', metal: '#c8ccd2', plume: false, top: '#5a5a62', bulk: 1.1 }),
   raptor: (k) => bird(k, '#c8402a', '#f2c03a', 0.9),
   'murk-wolf': (k) => beast(k, 'murkwolf'),
   'scuttle-crab': (k) => crab(k, 'scuttle'),
@@ -27,21 +30,11 @@ const L: Record<string, Draw> = {
     yordle(k, { head: 'goggles', top: '#6a4a30', weapon: 'wrench', pack: 'gears', tabard: true });
   },
   'glider-squadron': (k) => {
-    const { ctx } = k;
-    ctx.save();
-    ctx.translate(0, -6);
-    yordle(k, { head: 'goggles', top: '#4ab8a8', weapon: 'none', sash: true });
-    ctx.restore();
-    ctx.beginPath();
-    ctx.moveTo(-14, -30);
-    ctx.quadraticCurveTo(0, -38, 14, -30);
-    ctx.lineTo(0, -27);
-    ctx.closePath();
-    ctx.fillStyle = k.team;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(18,12,8,0.82)';
-    ctx.lineWidth = 0.9;
-    ctx.stroke();
+    const up = group(k.g, [0, 6, 0]);
+    yordle({ ...k, g: up }, { head: 'goggles', top: '#4ab8a8', weapon: 'none', sash: true });
+    slab(k.g, [[-7, -14], [9, 0], [-7, 14], [-4, 0]], 0.8, k.team, [0, 30, 0], [-Math.PI / 2, 0, 0]);
+    box(k.g, 14, 0.8, 1, '#6a4a30', [0, 30.8, 0]);
+    box(k.g, 0.6, 7, 0.6, '#6a4a30', [0, 27, 0]);
   },
   'yordle-hexer': (k) => yordle(k, { head: 'wizard', helm: '#6a3a9a', robe: '#5a2a7a', top: '#5a2a7a', weapon: 'staff', glow: '#ff7ae0', hair: '#f2e6d0' }),
   'fae-trickster': (k) => spirit(k, 'fae'),
@@ -177,22 +170,11 @@ const L: Record<string, Draw> = {
   'augmented-brawler': (k) => brute(k, 'brawler'),
   gearwright: (k) => human(k, { head: 'goggles', helm: '#9eff3a', top: '#6a5a3a', weapon: 'wrench', pack: 'gears', sash: true }),
   'firelight-glider': (k) => {
-    const { ctx } = k;
-    ctx.save();
-    ctx.translate(0, -4);
-    human(k, { head: 'bare', hair: '#2a2a2a', top: '#a8302a', weapon: 'sword', sash: true });
-    ctx.restore();
-    ctx.beginPath();
-    ctx.ellipse(0, -3, 12, 2.6, 0, 0, Math.PI * 2);
-    ctx.fillStyle = '#5a4a3a';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(18,12,8,0.82)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255,170,60,0.85)';
-    ctx.beginPath();
-    ctx.ellipse(-12, -3, 3, 1.4, 0, 0, Math.PI * 2);
-    ctx.fill();
+    const up = group(k.g, [0, 5, 0]);
+    human({ ...k, g: up }, { head: 'bare', hair: '#2a2a2a', top: '#a8302a', weapon: 'sword', sash: true });
+    box(k.g, 26, 1.6, 6, '#5a4a3a', [0, 4, 0], undefined, 'metal');
+    box(k.g, 4, 1.7, 6.2, k.team, [8, 4, 0]);
+    glowBall(k.g, 1.6, '#ffaa3c', [-13, 4, 0]);
   },
   'chem-baron-enforcer': (k) => human(k, { head: 'gasmask', top: '#3a3a2a', armor: 2, metal: '#6c6a5a', weapon: 'blunderbuss', pack: 'tank', bulk: 1.15, cape: true }),
   'mutated-beast': (k) => beast(k, 'mutant'),

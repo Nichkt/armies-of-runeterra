@@ -15,7 +15,7 @@ const YOU = 'You';
 
 export const CAMPAIGN_TITLE = 'The Rune Wars Reborn';
 export const CAMPAIGN_BLURB =
-  'Long ago the Rune Wars nearly destroyed Runeterra. Now a shard of a World Rune has surfaced, and every nation wants it. As a wandering Warlord, you must carry the shard across the world and gather allies before the Void, the Harrowing and the empires tear the world apart again.';
+  'Long ago the Rune Wars nearly destroyed Runeterra. Now a shard of a World Rune has surfaced, and every nation wants it. As a wandering Summoner and your champion, you must carry the shard across the world and gather allies before the Void, the Harrowing and the empires tear the world apart again.';
 
 export const MISSIONS: Mission[] = [
   {
@@ -24,7 +24,7 @@ export const MISSIONS: Mission[] = [
     region: 'bandle',
     intro: [
       'Yordles of Bandle City have found something strange in the Bandlewood: a shard of a World Rune, humming with power.',
-      'Noxian scouts followed its glow through the spirit realm. The yordles have asked you, a Warlord passing through, to drive them off.',
+      'Noxian scouts followed its glow through the spirit realm. The yordles have asked you, a Summoner passing through, to drive them off.',
     ],
     outro: 'The Noxians retreat. The yordles give you the shard. "It wants to go somewhere," they say. "Somewhere with a lot of water, we think."',
     objectiveText: 'Capture every village.',
@@ -92,7 +92,7 @@ export const MISSIONS: Mission[] = [
     region: 'freljord',
     intro: [
       'In the far north, the Avarosan and the Winter\'s Claw are at war. Both tribes believe the shard is a sign from the old gods.',
-      'Only the strongest Warlord will get the Iceborn elders to talk. Prove yourself.',
+      'Only the strongest champion will get the Iceborn elders to talk. Prove yourself.',
     ],
     outro: 'The tribes bow to your strength. The elders tell of Icathia, a city that opened a door it should never have opened. "Your shard came from there," they warn.',
     objectiveText: 'Defeat every rival tribe, or reach 3000 victory points.',

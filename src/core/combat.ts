@@ -49,7 +49,7 @@ function canCounter(defender: Unit, attackerPos: Point, defenderPos: Point): boo
   return r >= d.minRange && r <= d.maxRange;
 }
 
-function applyDamage(state: GameState, source: Unit, target: Unit, amount: number, events: GameEvent[]): void {
+export function applyDamage(state: GameState, source: Unit, target: Unit, amount: number, events: GameEvent[]): void {
   const t = getDef(target.defId);
   const dealt = Math.min(amount, target.hp);
   target.hp -= amount;
@@ -61,9 +61,12 @@ function applyDamage(state: GameState, source: Unit, target: Unit, amount: numbe
       events.push({ type: 'undying', unitId: target.id, x: target.x, y: target.y });
       log(state, `${t.name} refuses to die!`);
     } else {
-      events.push({ type: 'death', unitId: target.id, x: target.x, y: target.y });
+      const fb = !state.firstBlood && source.owner !== target.owner;
+      if (fb) state.firstBlood = true;
+      events.push({ type: 'death', unitId: target.id, x: target.x, y: target.y, defId: target.defId, owner: target.owner, by: source.owner, byUnit: source.id, ...(fb ? { firstBlood: true } : {}) });
       state.units = state.units.filter((u) => u.id !== target.id);
-      log(state, `${state.players[target.owner].name}'s ${t.name} was defeated.`);
+      source.kills = (source.kills ?? 0) + 1;
+      log(state, `${state.players[source.owner].name}'s ${getDef(source.defId).name} has slain ${state.players[target.owner].name}'s ${t.name}.`);
     }
   }
   const s = getDef(source.defId);
@@ -77,6 +80,7 @@ function applyDamage(state: GameState, source: Unit, target: Unit, amount: numbe
 }
 
 function strike(state: GameState, attacker: Unit, target: Unit, moved: number, counter: boolean, events: GameEvent[]): void {
+  events.push({ type: 'attack', unitId: attacker.id, targetId: target.id, from: { x: attacker.x, y: attacker.y }, to: { x: target.x, y: target.y }, ...(counter ? { counter: true } : {}) });
   const dmg = strikeDamage(state, attacker, target, { moved, counter, roll: random(state) });
   applyDamage(state, attacker, target, dmg, events);
   const a = getDef(attacker.defId);
@@ -89,6 +93,46 @@ function strike(state: GameState, attacker: Unit, target: Unit, moved: number, c
       if (sd > 0) applyDamage(state, attacker, u, sd, events);
     }
   }
+}
+
+/** Damage an ultimate would deal to a target before Spell Shield (no counter-attack, ignores defense and cover). */
+export function ultDamage(caster: Unit, target: Unit): number {
+  const u = getDef(caster.defId).ult;
+  if (!u || u.kind === 'mend') return 0;
+  let dmg = u.power + (u.kind === 'execute' ? Math.floor((MAX_HP - target.hp) / 2) : 0);
+  if (getDef(target.defId).abilities.includes('spellShield')) dmg = Math.ceil(dmg / 2);
+  return Math.max(1, dmg);
+}
+
+/** Cast a champion's ultimate from its current tile. The caller validates the target. */
+export function resolveUlt(state: GameState, caster: Unit, target: Unit | undefined, area: Point[]): GameEvent[] {
+  const def = getDef(caster.defId);
+  const u = def.ult!;
+  const events: GameEvent[] = [{ type: 'ult', unitId: caster.id, name: u.name, x: caster.x, y: caster.y, area }];
+  log(state, `${state.players[caster.owner].name}'s ${def.name} casts ${u.name}!`);
+  caster.ultCd = u.cooldown;
+  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  if (u.kind === 'mend') {
+    for (const a of state.units.filter((t) => state.players[t.owner].team === state.players[caster.owner].team && (t.id === caster.id || inArea(t)))) {
+      const amount = Math.min(u.power, MAX_HP - a.hp);
+      if (amount > 0) {
+        a.hp += amount;
+        events.push({ type: 'heal', unitId: a.id, amount, x: a.x, y: a.y });
+      }
+    }
+    return events;
+  }
+  const victims =
+    u.kind === 'strike' || u.kind === 'execute'
+      ? target
+        ? [target]
+        : []
+      : state.units.filter((t) => state.players[t.owner].team !== state.players[caster.owner].team && inArea(t));
+  for (const v of victims) {
+    if (!alive(state, v)) continue;
+    applyDamage(state, caster, v, ultDamage(caster, v), events);
+  }
+  return events;
 }
 
 const alive = (state: GameState, u: Unit) => state.units.some((x) => x.id === u.id);

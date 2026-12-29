@@ -1,6 +1,8 @@
 # Armies of Runeterra
 
-A fan-made, turn-based strategy game in the style of FunOrb's *Armies of Gielinor*, re-themed with the regions of Runeterra. Each player leads a **Warlord**, claims **Villages**, **Hexgates** and **Nexuses**, earns mana, and summons units from three chosen regions plus the Wilds.
+A fan-made, turn-based strategy game in the style of FunOrb's *Armies of Gielinor*, re-themed with the regions of Runeterra. Each Summoner locks in a **champion** from their region, claims **Turrets**, **Inhibitors** and **Nexuses**, earns gold, and summons units from three chosen regions plus the jungle.
+
+*Command a nation, summon an army, march on the world.*
 
 Regions: Bandle City, Bilgewater, Demacia, The Freljord, Icathia, Ionia, Noxus, Piltover, the Shadow Isles, Shurima, Zaun. Each region has 11 units (tiers 1–11). The **Wilds of Runeterra** add 8 neutral monsters, ending with Baron Nashor.
 
@@ -24,8 +26,9 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 ## Rules in brief
 
 - **Turn:** collect mana from your structures (halved if an enemy unit stands on one), then move and act with each unit, summon units at your Nexuses, and end your turn.
-- **Start:** every player begins with their Warlord and owns the closest Nexus within 6 tiles, so they can summon from turn one.
-- **Capturing:** only the Warlord can capture structures. If your Warlord falls, you can summon a new one.
+- **Champions:** in champ select, each player picks one of three champions from their region (33 in all). Each champion has a signature kit and an **ultimate** (R) with a cooldown.
+- **Start:** every player begins with their champion and owns the closest Nexus within 6 tiles, so they can summon from turn one.
+- **Capturing:** only your champion can capture structures. If your champion falls, you can summon them again.
 - **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other.
 - **Combat:** damage depends on attack against defense, the attacker's remaining HP, and terrain cover. Defenders strike back if they're in range. Abilities include Flying, Ranged, Magic, Stealth, Undying, Spell Shield, Splash, Lifesteal, Mend, Charge and First Strike.
 - **Victory:** eliminate every rival, reach the map's VP target, or hold the most VP when the turn limit runs out.
@@ -35,16 +38,23 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | Key | Action |
 | --- | --- |
 | Left-click | Select, move, attack or capture |
-| Right-click / Esc | Cancel; Esc also closes dialogs |
-| Space | Cycle through your units |
-| Enter | Highlight units that haven't acted |
+| Right-click | With a unit selected, move or attack there directly (Civ style) |
+| Esc | Cancel; also closes dialogs |
+| Space | Skip this unit and jump to the next one that hasn't acted |
+| Tab | Select the next ready unit |
+| Enter | Ready units: highlight units that haven't acted |
+| F | Fortify the selected unit (fits the map if none is selected) |
 | W | Wait after moving (otherwise pans up) |
-| C | Capture after moving the Warlord onto a structure |
+| C | Capture after moving your champion onto a structure |
+| R | Cast your champion's ultimate |
 | S | Summon menu |
 | E | End turn |
+| [ / Q, ] | Rotate the board 90° left or right |
 | Arrows / A / D, mouse drag | Pan |
 | + / −, mouse wheel | Zoom |
-| F | Fit the map to the screen |
+| Home | Fit the map to the screen |
+
+Civ-style cues: the selected unit's reachable tiles, the path with the MP left, the attack range from where it stands after moving, a threat view that shows enemy reach, and a combat preview of damage dealt and taken. The top-right controls rotate, zoom and fit the board.
 
 ## Project layout
 
@@ -58,7 +68,7 @@ tests/       vitest unit tests
 e2e/         Playwright smoke tests
 ```
 
-The graphics follow *Armies of Gielinor*'s look: a raised isometric board floating over a starfield, with a carved stone rim, plus cell-shaded unit and building models with team rings. Every model is redesigned for Runeterra: Demacian knights in silver and blue, Noxian legionnaires, Piltover hextech golems, Zaunite chem-tanks, Shurima's sun colossi, Freljord drakes and Baron Nashor. All art is drawn procedurally in code, and the game uses no Riot Games assets.
+The graphics follow *Armies of Gielinor*'s look: a raised isometric board floating over a starfield, with a carved stone rim, plus low-poly 3D unit and building models (built with Three.js and pre-rendered into isometric sprites) with team rings. Every model is redesigned for Runeterra: Demacian knights in silver and blue, Noxian legionnaires, Piltover hextech golems, Zaunite chem-tanks, Shurima's sun colossi, Freljord drakes and Baron Nashor. Every unit has an attack animation that matches its weapon: blades lunge and slash, hammers smash with a screen shake, archers loose arrows, gunners fire bullets and cannonballs, mages cast bolts and beams, beasts bite and claw, and dragons breathe. All art is drawn procedurally in code, and the game uses no Riot Games assets.
 
 ## Disclaimer
 

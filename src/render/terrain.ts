@@ -1,6 +1,8 @@
 import type { GameState, MapTheme, StructureKind, TerrainId } from '../core/types';
-import { Board, TH, TW } from './iso';
-import { ball, curve, fbm, flat, glow, hash, hexRgb, limb, mix, OUTLINE, paint, poly, polyPath, rand, rgba, shade, vnoise, type Ctx } from './paint';
+import { Board } from './iso';
+import { renderModel, PX } from './m3/render';
+import { CORE_Y, inhibitorModel, nexusModel, turretModel } from './m3/structures';
+import { ball, curve, fbm, flat, glow, hash, hexRgb, limb, mix, OUTLINE, paint, polyPath, rand, rgba, shade, vnoise, type Ctx } from './paint';
 
 type Mat = 'grass' | 'forest' | 'hill' | 'rock' | 'road' | 'water' | 'deep' | 'sand' | 'ice' | 'mist' | 'sludge';
 
@@ -705,8 +707,8 @@ export interface BoardLayer {
 }
 
 /** Renders the static isometric board: frame, painted ground and props. */
-export function buildBoard(state: GameState): BoardLayer {
-  const board = new Board(state.width, state.height);
+export function buildBoard(state: GameState, rot = 0): BoardLayer {
+  const board = new Board(state.width, state.height, rot);
   const th = THEMES[state.theme];
   const c = document.createElement('canvas');
   c.width = board.pixelW;
@@ -716,10 +718,12 @@ export function buildBoard(state: GameState): BoardLayer {
   const G = state.width * state.height > 500 ? 26 : 32;
   const ground = paintGround(state, G, b);
 
-  // Front thickness of the floating board.
-  const W = board.project(-b, state.height + b);
-  const S = board.project(state.width + b, state.height + b);
-  const E = board.project(state.width + b, -b);
+  // Front thickness of the floating board (view space, so it is always the front edges).
+  const RW = board.rw;
+  const RH = board.rh;
+  const W = board.projectView(-b, RH + b);
+  const S = board.projectView(RW + b, RH + b);
+  const E = board.projectView(RW + b, -b);
   const d = board.depth;
   const stone = th.stone;
   ctx.fillStyle = 'rgba(0,0,0,0.45)';
@@ -735,14 +739,14 @@ export function buildBoard(state: GameState): BoardLayer {
   ctx.strokeStyle = 'rgba(30,25,20,0.45)';
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let k = 0; k <= state.width + 1; k++) {
-    const p = board.project(-b + k + (b % 1), state.height + b);
+  for (let k = 0; k <= RW + 1; k++) {
+    const p = board.projectView(-b + k + (b % 1), RH + b);
     if (p.x >= S.x) break;
     ctx.moveTo(p.x, p.y);
     ctx.lineTo(p.x, p.y + d);
   }
-  for (let k = 0; k <= state.height + 1; k++) {
-    const p = board.project(state.width + b, state.height + b - k - (b % 1));
+  for (let k = 0; k <= RH + 1; k++) {
+    const p = board.projectView(RW + b, RH + b - k - (b % 1));
     if (p.x <= S.x) continue;
     ctx.moveTo(p.x, p.y);
     ctx.lineTo(p.x, p.y + d);
@@ -752,7 +756,11 @@ export function buildBoard(state: GameState): BoardLayer {
   // Ground (square texture projected onto the diamond).
   const k = 1 / G;
   ctx.save();
-  ctx.setTransform((TW / 2) * k, (TH / 2) * k, -(TW / 2) * k, (TH / 2) * k, board.ox, board.oy);
+  // Affine map from grid space to screen, derived from three projected points (works for any rotation).
+  const o = board.project(0, 0);
+  const ux = board.project(1, 0);
+  const uy = board.project(0, 1);
+  ctx.setTransform((ux.x - o.x) * k, (ux.y - o.y) * k, (uy.x - o.x) * k, (uy.y - o.y) * k, o.x, o.y);
   ctx.translate(-b * G, -b * G);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -769,17 +777,22 @@ export function buildBoard(state: GameState): BoardLayer {
     glyph(ctx, Math.floor(hash(3, j, 5) * 6) + n++, mid, (j + 0.5 + b) * G, gs);
     glyph(ctx, Math.floor(hash(4, j, 5) * 6) + n++, (state.width + b) * G + mid, (j + 0.5 + b) * G, gs);
   }
-  // Soft inner shadow under the raised frame (top-left edges).
-  const sh = ctx.createLinearGradient(0, b * G, 0, b * G + G * 0.35);
+  // Soft inner shadow under the raised frame (the back edges in the current view).
+  const sd = G * 0.35;
+  const yEdge = rot === 1 || rot === 2 ? (state.height + b) * G : b * G;
+  const ySign = rot === 1 || rot === 2 ? -1 : 1;
+  const sh = ctx.createLinearGradient(0, yEdge, 0, yEdge + ySign * sd);
   sh.addColorStop(0, 'rgba(0,0,0,0.35)');
   sh.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = sh;
-  ctx.fillRect(b * G, b * G, state.width * G, G * 0.35);
-  const sh2 = ctx.createLinearGradient(b * G, 0, b * G + G * 0.35, 0);
+  ctx.fillRect(b * G, Math.min(yEdge, yEdge + ySign * sd), state.width * G, sd);
+  const xEdge = rot >= 2 ? (state.width + b) * G : b * G;
+  const xSign = rot >= 2 ? -1 : 1;
+  const sh2 = ctx.createLinearGradient(xEdge, 0, xEdge + xSign * sd, 0);
   sh2.addColorStop(0, 'rgba(0,0,0,0.35)');
   sh2.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = sh2;
-  ctx.fillRect(b * G, b * G, G * 0.35, state.height * G);
+  ctx.fillRect(Math.min(xEdge, xEdge + xSign * sd), b * G, sd, state.height * G);
   ctx.restore();
 
   // Props, back to front.
@@ -792,220 +805,58 @@ export function buildBoard(state: GameState): BoardLayer {
 
 // ------------------------------------------------------------------ structures
 
-function isoPt(cx: number, cy: number, a: number, b: number, up = 0): [number, number] {
-  return [cx + (a - b) * (TW / 2), cy + (a + b) * (TH / 2) - up];
-}
+const ST_W = 160;
+const ST_H = 200;
+const ST_AX = 80;
+const ST_AY = 170;
+const ST_RES = 2;
+const structCache = new Map<string, HTMLCanvasElement>();
+/** Screen px per model unit of height (orthographic camera at 30 deg elevation). */
+const UP = PX * Math.cos(Math.PI / 6);
 
-/** Cottage with gabled (or flat) roof, centred at a ground point; extents in tiles. */
-function cottage(ctx: Ctx, cx: number, cy: number, wx: number, wy: number, h: number, roofH: number, wall: string, roof: string, snowy: boolean): void {
-  const P = (a: number, b: number, up = 0) => isoPt(cx, cy, a, b, up);
-  shadowAt(ctx, cx + 4, cy + 2, (wx + wy) * 36, (wx + wy) * 16, 0.25);
-  // Walls.
-  poly(ctx, [...P(-wx, wy), ...P(wx, wy), ...P(wx, wy, h), ...P(-wx, wy, h)], shade(wall, -0.05), 0.9);
-  poly(ctx, [...P(wx, wy), ...P(wx, -wy), ...P(wx, -wy, h), ...P(wx, wy, h)], shade(wall, -0.3), 0.9);
-  // Door and window.
-  const [dx, dy] = P(-wx * 0.2, wy);
-  flat(ctx, [dx - 2, dy + 1, dx + 2, dy + 3, dx + 2, dy - 5, dx - 2, dy - 7], '#3a2416', 0.6);
-  const [wx2, wy2] = P(wx, 0, h * 0.55);
-  flat(ctx, [wx2 - 1.5, wy2 - 2, wx2 + 1.5, wy2 - 3.5, wx2 + 1.5, wy2 + 0.5, wx2 - 1.5, wy2 + 2], '#f2d27a', 0.5);
-  const o = 0.06;
-  if (roofH <= 0) {
-    poly(ctx, [...P(-wx - o, -wy - o, h), ...P(wx + o, -wy - o, h), ...P(wx + o, wy + o, h), ...P(-wx - o, wy + o, h)], roof, 0.9);
-    ball(ctx, ...P(0, 0, h + 3), wx * 22, wx * 16, shade(roof, 0.15), 0.8);
-    return;
+function structureSprite(kind: StructureKind, owner: string | null, stone: string): HTMLCanvasElement {
+  const key = `${kind}|${owner}|${stone}`;
+  let c = structCache.get(key);
+  if (!c) {
+    const build = kind === 'nexus' ? nexusModel : kind === 'hexgate' ? inhibitorModel : turretModel;
+    c = renderModel((g) => build(g, owner, stone), { w: ST_W, h: ST_H, ax: ST_AX, ay: ST_AY, res: ST_RES, outline: 1.8 });
+    structCache.set(key, c);
   }
-  // Back roof plane, gable end, front roof plane (ridge runs along +x).
-  poly(ctx, [...P(-wx - o, -wy - o, h), ...P(wx + o, -wy - o, h), ...P(wx + o, 0, h + roofH), ...P(-wx - o, 0, h + roofH)], shade(roof, -0.25), 0.9);
-  poly(ctx, [...P(wx, wy, h), ...P(wx, -wy, h), ...P(wx, 0, h + roofH)], shade(wall, -0.22), 0.9);
-  poly(ctx, [...P(-wx - o, wy + o, h), ...P(wx + o, wy + o, h), ...P(wx + o, 0, h + roofH), ...P(-wx - o, 0, h + roofH)], roof, 0.9);
-  if (snowy) {
-    flat(ctx, [...P(-wx - o, 0, h + roofH), ...P(wx + o, 0, h + roofH), ...P(wx + o, wy * 0.45, h + roofH * 0.55), ...P(-wx - o, wy * 0.45, h + roofH * 0.55)], '#f2f6f9');
-  }
-}
-
-function flag(ctx: Ctx, x: number, y: number, h: number, color: string, t: number): void {
-  limb(ctx, [x, y, x, y - h], '#3b2a1a', 1.3);
-  const w = Math.sin(t * 4 + x) * 1.5;
-  ctx.beginPath();
-  ctx.moveTo(x + 0.5, y - h);
-  ctx.quadraticCurveTo(x + 6, y - h - 1 + w, x + 12, y - h + 1 + w * 1.4);
-  ctx.lineTo(x + 12, y - h + 7 + w * 1.4);
-  ctx.quadraticCurveTo(x + 6, y - h + 5 + w, x + 0.5, y - h + 7);
-  ctx.closePath();
-  paint(ctx, color, x, y - h, x + 12, y - h + 8, 0.8);
-}
-
-function nexus(ctx: Ctx, cx: number, cy: number, col: string | null, t: number, stone: string): void {
-  const c = col ?? '#a8b0b8';
-  // Stone dais.
-  shadowAt(ctx, cx + 3, cy + 3, 27, 12, 0.3);
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + 2, 24, 11, 0, 0, Math.PI);
-  ctx.lineTo(cx - 24, cy - 1);
-  ctx.ellipse(cx, cy - 1, 24, 11, 0, Math.PI, 0, true);
-  ctx.closePath();
-  paint(ctx, shade(stone, -0.35), cx - 24, cy, cx + 24, cy + 13, 0.9);
-  ctx.beginPath();
-  ctx.ellipse(cx, cy - 1, 24, 11, 0, 0, Math.PI * 2);
-  paint(ctx, stone, cx - 20, cy - 12, cx + 20, cy + 10, 0.9);
-  ctx.beginPath();
-  ctx.ellipse(cx, cy - 1, 15, 7, 0, 0, Math.PI * 2);
-  ctx.fillStyle = rgba(shade(c, -0.5), 0.85);
-  ctx.fill();
-  const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + cx * 0.1);
-  glow(ctx, cx, cy - 1, 18, c, col ? 0.5 + 0.3 * pulse : 0.25);
-  // Rune ring.
-  ctx.save();
-  ctx.strokeStyle = rgba(shade(c, 0.4), col ? 0.85 : 0.4);
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 3]);
-  ctx.lineDashOffset = -t * 8;
-  ctx.beginPath();
-  ctx.ellipse(cx, cy - 1, 19, 8.6, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-  // Standing stones.
-  for (const a of [Math.PI * 1.15, Math.PI * 1.85, Math.PI * 0.35, Math.PI * 0.65]) {
-    const sx = cx + Math.cos(a) * 21;
-    const sy = cy - 1 + Math.sin(a) * 9.5;
-    poly(ctx, [sx - 2.5, sy, sx - 2, sy - 11, sx, sy - 13, sx + 2, sy - 11, sx + 2.5, sy], shade(stone, -0.1), 0.8);
-    ctx.fillStyle = rgba(c, col ? 0.9 : 0.4);
-    ctx.fillRect(sx - 0.8, sy - 9, 1.6, 3);
-  }
-  // Beam.
-  if (col) {
-    const g = ctx.createLinearGradient(0, cy - 100, 0, cy);
-    g.addColorStop(0, rgba(c, 0));
-    g.addColorStop(0.6, rgba(c, 0.25 + 0.15 * pulse));
-    g.addColorStop(1, rgba(shade(c, 0.5), 0.55));
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.moveTo(cx - 9, cy - 1);
-    ctx.lineTo(cx - 5, cy - 100);
-    ctx.lineTo(cx + 5, cy - 100);
-    ctx.lineTo(cx + 9, cy - 1);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
-  }
-  // Floating crystal.
-  const fy = cy - 22 + Math.sin(t * 2 + cx) * 2;
-  glow(ctx, cx, fy, 16, c, col ? 0.7 : 0.3);
-  flat(ctx, [cx, fy - 13, cx - 7, fy, cx, fy + 2], shade(c, 0.45), 0);
-  flat(ctx, [cx, fy - 13, cx, fy + 2, cx + 7, fy], shade(c, -0.15), 0);
-  flat(ctx, [cx - 7, fy, cx, fy + 2, cx, fy + 11], shade(c, 0.1), 0);
-  flat(ctx, [cx, fy + 2, cx + 7, fy, cx, fy + 11], shade(c, -0.4), 0);
-  polyPath(ctx, [cx, fy - 13, cx + 7, fy, cx, fy + 11, cx - 7, fy]);
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 0.9;
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.8)';
-  ctx.beginPath();
-  ctx.ellipse(cx - 2.2, fy - 4, 1.2, 3, 0.3, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function hexgate(ctx: Ctx, cx: number, cy: number, col: string | null, t: number, stone: string, themeId: MapTheme): void {
-  const c = col ?? '#9aa2aa';
-  const r = 13;
-  const h = 46;
-  shadowAt(ctx, cx + 8, cy + 3, 22, 9, 0.32);
-  // Tower body.
-  const g = ctx.createLinearGradient(cx - r, 0, cx + r, 0);
-  g.addColorStop(0, shade(stone, 0.05));
-  g.addColorStop(0.35, shade(stone, -0.1));
-  g.addColorStop(1, shade(stone, -0.55));
-  ctx.beginPath();
-  ctx.moveTo(cx - r, cy - h);
-  ctx.lineTo(cx - r, cy);
-  ctx.ellipse(cx, cy, r, r / 2, 0, Math.PI, 0, true);
-  ctx.lineTo(cx + r, cy - h);
-  ctx.closePath();
-  ctx.fillStyle = g;
-  ctx.fill();
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.save();
-  ctx.clip();
-  ctx.strokeStyle = 'rgba(20,15,10,0.35)';
-  ctx.lineWidth = 0.7;
-  for (let k = 1; k < 7; k++) {
-    const yy = cy - k * 6.5;
-    ctx.beginPath();
-    ctx.ellipse(cx, yy, r, r / 2, 0, 0, Math.PI);
-    ctx.stroke();
-    for (let q = 0; q < 4; q++) {
-      const a = ((q + (k % 2) * 0.5) / 4) * Math.PI;
-      const x = cx + Math.cos(a) * r;
-      const y = yy + (Math.sin(a) * r) / 2;
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, y + 6.5);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
-  // Door and hex window.
-  flat(ctx, [cx - 3, cy + 6, cx - 3, cy - 3, cx, cy - 6, cx + 3, cy - 3, cx + 3, cy + 6], '#2a1d14', 0.8);
-  glow(ctx, cx, cy - 28, 6, c, 0.8);
-  // Crenellated top.
-  const top = cy - h;
-  ctx.beginPath();
-  ctx.ellipse(cx, top, r + 2, (r + 2) / 2, 0, 0, Math.PI * 2);
-  paint(ctx, shade(stone, -0.15), cx - r, top - 7, cx + r, top + 7, 1);
-  for (let q = 0; q < 7; q++) {
-    const a = Math.PI * (0.05 + (q / 6) * 0.9);
-    const x = cx + Math.cos(a) * (r + 1);
-    const y = top + (Math.sin(a) * (r + 1)) / 2;
-    poly(ctx, [x - 2, y + 1, x - 2, y - 4, x + 2, y - 4, x + 2, y + 1], shade(stone, -0.05 - Math.cos(a) * 0.2), 0.7);
-  }
-  // Hextech ring with crystal core.
-  const fy = top - 14 + Math.sin(t * 1.8 + cx) * 1.5;
-  glow(ctx, cx, fy, 20, c, col ? 0.6 : 0.25);
-  ctx.save();
-  ctx.translate(cx, fy);
-  const spin = t * 1.4;
-  ctx.strokeStyle = OUTLINE;
-  ctx.lineWidth = 4.2;
-  ctx.beginPath();
-  ctx.ellipse(0, 0, 11 * Math.abs(Math.cos(spin)) + 2, 11, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.strokeStyle = themeId === 'zaun' ? '#8a8a6a' : '#d9b04a';
-  ctx.lineWidth = 2.6;
-  ctx.stroke();
-  ctx.restore();
-  flat(ctx, [cx, fy - 7, cx - 4.5, fy, cx, fy + 7, cx + 4.5, fy], c, 0.8);
-  flat(ctx, [cx, fy - 7, cx - 4.5, fy, cx, fy], shade(c, 0.5));
-  if (col) flag(ctx, cx + r - 2, top - 4, 16, col, t);
+  return c;
 }
 
 /**
- * Draws a Nexus, Village or Hexgate on its tile. `(cx, cy)` is the tile centre in board pixels,
- * `t` is time in seconds for subtle animation.
+ * Draws a Nexus, Turret (village) or Inhibitor (hexgate) on its tile. `(cx, cy)` is the tile
+ * centre in board pixels, `t` is time in seconds for the animated glow.
  */
 export function drawStructure(ctx: Ctx, kind: StructureKind, ownerColor: string | null, cx: number, cy: number, t: number, themeId: MapTheme): void {
   const th = THEMES[themeId];
+  const stone = kind === 'hexgate' ? shade(th.stone, -0.2) : th.stone;
+  const col = ownerColor ?? '#a8b0b8';
+  const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + cx * 0.1);
   ctx.save();
-  if (kind === 'nexus') nexus(ctx, cx, cy, ownerColor, t, th.stone);
-  else if (kind === 'hexgate') hexgate(ctx, cx, cy, ownerColor, t, shade(th.stone, -0.35), themeId);
-  else {
-    const flatRoof = themeId === 'shurima';
-    const snowy = themeId === 'freljord';
-    const houses: [number, number, number, number, number][] = [
-      [-0.2, -0.16, 0.13, 0.11, 9],
-      [0.2, -0.02, 0.12, 0.1, 8],
-      [-0.1, 0.22, 0.11, 0.09, 7],
-    ];
-    for (const [a, b, wx, wy, hh] of houses) {
-      const [x, y] = isoPt(cx, cy, a, b);
-      cottage(ctx, x, y, wx, wy, hh, flatRoof ? 0 : 8, th.wall, th.roof, snowy);
-    }
-    if (themeId === 'zaun') glow(ctx, ...isoPt(cx, cy, 0.25, -0.05, 26), 7, '#9eff3a', 0.4);
-    if (ownerColor) flag(ctx, ...isoPt(cx, cy, 0.3, 0.3), 22, ownerColor, t);
+  shadowAt(ctx, cx + 5, cy + 3, kind === 'village' ? 20 : 26, kind === 'village' ? 9 : 11, 0.32);
+  ctx.drawImage(structureSprite(kind, ownerColor, stone), cx - ST_AX, cy - ST_AY, ST_W, ST_H);
+  const coreY = cy - CORE_Y[kind] * UP;
+  if (kind === 'nexus' && ownerColor) {
+    const g = ctx.createLinearGradient(0, coreY - 110, 0, coreY);
+    g.addColorStop(0, rgba(col, 0));
+    g.addColorStop(0.7, rgba(col, 0.18 + 0.12 * pulse));
+    g.addColorStop(1, rgba(shade(col, 0.5), 0.45));
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(cx - 6, coreY);
+    ctx.lineTo(cx - 3, coreY - 110);
+    ctx.lineTo(cx + 3, coreY - 110);
+    ctx.lineTo(cx + 6, coreY);
+    ctx.closePath();
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
   }
+  const r = kind === 'nexus' ? 22 : kind === 'hexgate' ? 16 : 11;
+  glow(ctx, cx, coreY, r, col, ownerColor ? 0.45 + 0.3 * pulse : 0.2);
+  if (themeId === 'zaun' && kind === 'village') glow(ctx, cx + 10, cy - 6, 8, '#9eff3a', 0.3);
   ctx.restore();
 }
 

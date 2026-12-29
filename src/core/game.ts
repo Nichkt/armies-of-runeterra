@@ -1,7 +1,8 @@
 import { MAP_BY_ID, parseMap } from '../data/maps';
 import { PLAYER_COLORS, REGIONS, rivalPenalty } from '../data/regions';
-import { getDef, WARLORD } from '../data/units';
-import { resolveAttack } from './combat';
+import { CHAMPIONS, defaultChampion } from '../data/champions';
+import { getDef, UNIT_BY_ID } from '../data/units';
+import { resolveAttack, resolveUlt } from './combat';
 import { pathTo } from './pathfinding';
 import {
   ALLEGIANCE_PER_LEVEL,
@@ -12,6 +13,10 @@ import {
   currentPlayer,
   dist,
   healTargets,
+  ultArea,
+  ultReady,
+  ultTargets,
+  ultUsefulHere,
   incomeFor,
   log,
   MAX_HP,
@@ -37,6 +42,8 @@ export interface PlayerSetup {
   kind: 'human' | 'ai';
   aiLevel?: AiLevel;
   regions: PlayableRegionId[];
+  /** Champion unit id; defaults to the first champion of the first region. */
+  champion?: string;
   team?: number;
   color?: string;
   mana?: number;
@@ -56,13 +63,17 @@ export interface GameSetup {
   owned?: { x: number; y: number; owner: number }[];
   /** Override structures entirely, e.g. to add campaign-only buildings. */
   extraStructures?: { x: number; y: number; kind: StructureKind; owner: number | null }[];
-  /** Skip giving a starting Warlord to these player indices. */
-  noWarlord?: number[];
+  /** Skip giving a starting champion to these player indices. */
+  noChampion?: number[];
   /** Units placed on free tiles nearest each player's start (campaign). */
   armies?: { owner: number; defIds: string[]; boss?: string }[];
-  /** Players who begin holding the Nexus nearest their start, however far. Every player with a Warlord already gets a nearby one. */
+  /** Players who begin holding the Nexus nearest their start, however far. Every player with a champion already gets a nearby one. */
   startWithNexus?: number[];
   theme?: MapTheme;
+}
+
+function validChampion(id: string | undefined): string | undefined {
+  return id && CHAMPIONS.some((c) => c.id === id) ? id : undefined;
 }
 
 export function createGame(setup: GameSetup): GameState {
@@ -87,6 +98,7 @@ export function createGame(setup: GameSetup): GameState {
       aiLevel: p.aiLevel ?? 'normal',
       team: p.team ?? i,
       regions: [...p.regions],
+      champion: validChampion(p.champion) ?? defaultChampion(p.regions),
       mana: p.mana ?? STARTING_MANA,
       // The original rules: +25 VP for each player whose turn comes before yours.
       vp: 25 * i,
@@ -116,10 +128,10 @@ export function createGame(setup: GameSetup): GameState {
     if (s) s.owner = o.owner;
   }
   setup.players.forEach((_, i) => {
-    if (setup.noWarlord?.includes(i)) return;
+    if (setup.noChampion?.includes(i)) return;
     const start = parsed.starts[map.startOrder[i]];
     if (!start) throw new Error(`Map ${map.id} has no start ${map.startOrder[i]}`);
-    spawn(state, i, WARLORD.id, start, false);
+    spawn(state, i, state.players[i].champion, start, false);
   });
   for (const u of setup.units ?? []) {
     const unit = spawn(state, u.owner, u.defId, u, false);
@@ -128,7 +140,7 @@ export function createGame(setup: GameSetup): GameState {
   // Every commander begins holding the Nexus beside its starting position.
   const nexusOwners = new Set(setup.startWithNexus ?? []);
   setup.players.forEach((_, i) => {
-    if (!setup.noWarlord?.includes(i)) nexusOwners.add(i);
+    if (!setup.noChampion?.includes(i)) nexusOwners.add(i);
   });
   for (const owner of [...nexusOwners].sort((a, b) => a - b)) {
     if (state.structures.some((s) => s.kind === 'nexus' && s.owner === owner)) continue;
@@ -190,6 +202,7 @@ export function beginTurn(state: GameState): GameEvent[] {
   for (const u of state.units) {
     if (u.owner !== p.id) continue;
     u.acted = false;
+    if (u.ultCd) u.ultCd -= 1;
     const def = getDef(u.defId);
     let heal = 0;
     const s = structureAt(state, u.x, u.y);
@@ -249,6 +262,15 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
   } else if (action.kind === 'heal') {
     const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
     if (!healTargets(state, ghost, cmd.dest).some((t) => t.id === action.target)) return fail('Cannot mend that unit.');
+  } else if (action.kind === 'ult') {
+    if (!def.ult) return fail('This unit has no ultimate.');
+    if (!ultReady(unit)) return fail(`${def.ult.name} is on cooldown.`);
+    const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
+    if (def.ult.kind === 'quake' || def.ult.kind === 'mend') {
+      if (!ultUsefulHere(state, ghost, cmd.dest)) return fail(`${def.ult.name} would not hit anything from there.`);
+    } else if (action.target === undefined || !ultTargets(state, ghost, cmd.dest).some((t) => t.id === action.target)) {
+      return fail(`${def.ult.name} cannot reach that target.`);
+    }
   }
 
   const events: GameEvent[] = [];
@@ -265,14 +287,18 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
     const s = structureAt(state, unit.x, unit.y)!;
     const prev = s.owner;
     s.owner = unit.owner;
-    events.push({ type: 'capture', x: s.x, y: s.y, owner: unit.owner });
+    events.push({ type: 'capture', x: s.x, y: s.y, owner: unit.owner, prev, kind: s.kind });
     log(state, `${state.players[unit.owner].name} claims a ${s.kind}${prev !== null ? ` from ${state.players[prev].name}` : ''}.`);
   } else if (action.kind === 'heal') {
     const t = unitById(state, action.target)!;
+    events.push({ type: 'attack', unitId: unit.id, targetId: t.id, from: { x: unit.x, y: unit.y }, to: { x: t.x, y: t.y }, mend: true });
     const amount = Math.min(MEND, MAX_HP - t.hp);
     t.hp += amount;
     events.push({ type: 'heal', unitId: t.id, amount, x: t.x, y: t.y });
     log(state, `${def.name} mends ${getDef(t.defId).name}.`);
+  } else if (action.kind === 'ult') {
+    const target = action.target === undefined ? undefined : unitById(state, action.target);
+    events.push(...resolveUlt(state, unit, target, ultArea(state, unit, unit, target)));
   }
   checkVictory(state, events);
   return { ok: true, events };
@@ -403,5 +429,13 @@ export function serialize(state: GameState): string {
 export function deserialize(json: string): GameState {
   const s = JSON.parse(json) as GameState;
   if (s.version !== 1 || !Array.isArray(s.terrain)) throw new Error('Unrecognised save file.');
+  // Saves from before champions: give every summoner a champion and promote their old Warlord.
+  for (const p of s.players) {
+    if (!p.champion || !UNIT_BY_ID[p.champion]) p.champion = defaultChampion(p.regions);
+  }
+  for (const u of s.units) {
+    if (u.defId === 'neutral-warlord') u.defId = s.players[u.owner].champion;
+  }
+  if (s.units.some((u) => !UNIT_BY_ID[u.defId])) throw new Error('Save refers to unknown units.');
   return s;
 }

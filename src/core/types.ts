@@ -73,7 +73,7 @@ export interface UnitDef {
   id: string;
   name: string;
   region: RegionId;
-  /** 1..11 for region units; neutral units use tier as the allegiance requirement; 0 = Warlord. */
+  /** 1..11 for region units; neutral units use tier as the allegiance requirement; 0 = champion. */
   tier: number;
   archetype: Archetype;
   cost: number;
@@ -86,6 +86,28 @@ export interface UnitDef {
   abilities: Ability[];
   shape: Shape;
   lore: string;
+  /** Champion epithet, e.g. "the Might of Demacia". */
+  title?: string;
+  /** Champion ultimate. */
+  ult?: Ultimate;
+}
+
+/**
+ * strike: fixed damage to one enemy in range. execute: like strike, plus 1 per 2 HP the target is missing.
+ * blast: damage to an enemy in range and every enemy next to it. quake: damage to every enemy within radius of the caster.
+ * mend: heal the caster and every ally within radius.
+ */
+export type UltKind = 'strike' | 'execute' | 'blast' | 'quake' | 'mend';
+
+export interface Ultimate {
+  name: string;
+  kind: UltKind;
+  power: number;
+  /** Targeting range for strike/execute/blast; area radius for quake/mend. */
+  range: number;
+  /** Own turns before it can be used again. */
+  cooldown: number;
+  text: string;
 }
 
 export type TerrainId =
@@ -123,6 +145,10 @@ export interface Unit {
   acted: boolean;
   undyingUsed: boolean;
   boss?: boolean;
+  /** Own turns left before a champion's ultimate is ready (0 = ready). */
+  ultCd?: number;
+  /** Enemy units this unit has slain (for the announcer). */
+  kills?: number;
 }
 
 export type AiLevel = 'easy' | 'normal' | 'hard';
@@ -135,6 +161,8 @@ export interface Player {
   aiLevel: AiLevel;
   team: number;
   regions: PlayableRegionId[];
+  /** Unit id of the champion this summoner fields. */
+  champion: string;
   mana: number;
   vp: number;
   /** Allegiance points per picked region. Level = 2 + floor(points / 4), capped at 11. */
@@ -171,6 +199,8 @@ export interface GameState {
   winners: number[];
   winReason: string;
   log: string[];
+  /** Set once any summoner's unit kills another summoner's unit. */
+  firstBlood?: boolean;
 }
 
 export interface Point {
@@ -182,7 +212,8 @@ export type UnitAction =
   | { kind: 'wait' }
   | { kind: 'attack'; target: number }
   | { kind: 'capture' }
-  | { kind: 'heal'; target: number };
+  | { kind: 'heal'; target: number }
+  | { kind: 'ult'; target?: number };
 
 export type Command =
   | { type: 'unit'; unitId: number; dest: Point; action: UnitAction }
@@ -191,11 +222,14 @@ export type Command =
 
 export type GameEvent =
   | { type: 'move'; unitId: number; path: Point[] }
+  /** A unit strikes (or mends) another; played before the resulting damage/heal. */
+  | { type: 'attack'; unitId: number; targetId: number; from: Point; to: Point; counter?: boolean; mend?: boolean }
   | { type: 'damage'; unitId: number; amount: number; x: number; y: number }
   | { type: 'heal'; unitId: number; amount: number; x: number; y: number }
-  | { type: 'death'; unitId: number; x: number; y: number }
+  | { type: 'death'; unitId: number; x: number; y: number; defId: string; owner: number; by: number | null; byUnit: number | null; firstBlood?: boolean }
   | { type: 'undying'; unitId: number; x: number; y: number }
-  | { type: 'capture'; x: number; y: number; owner: number }
+  | { type: 'capture'; x: number; y: number; owner: number; prev: number | null; kind: StructureKind }
+  | { type: 'ult'; unitId: number; name: string; x: number; y: number; area: Point[] }
   | { type: 'summon'; unitId: number }
   | { type: 'turn'; player: number; round: number }
   | { type: 'eliminated'; player: number }

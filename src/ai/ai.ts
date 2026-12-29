@@ -1,10 +1,10 @@
-import { previewAttack } from '../core/combat';
+import { previewAttack, ultDamage } from '../core/combat';
 import { distanceField, reachable } from '../core/pathfinding';
 import {
   allegianceLevel,
   attackTargets,
   canCaptureAt,
-  hasWarlord,
+  hasChampion,
   healTargets,
   idx,
   incomeFor,
@@ -13,9 +13,12 @@ import {
   structureAt,
   summonOptions,
   summonTiles,
+  ultArea,
+  ultTargets,
+  ultUsefulHere,
 } from '../core/queries';
 import type { AiLevel, Command, GameState, MoveType, Point, Unit, UnitAction, UnitDef } from '../core/types';
-import { getDef, WARLORD } from '../data/units';
+import { getDef } from '../data/units';
 
 const STRUCTURE_VALUE = { nexus: 140, hexgate: 100, village: 70 } as const;
 
@@ -25,10 +28,10 @@ interface Plan {
 }
 
 const LEVEL = {
-  easy: { noise: 40, risk: 0.3, warlordRisk: 0.6, save: false },
-  normal: { noise: 12, risk: 0.7, warlordRisk: 1.5, save: true },
-  hard: { noise: 0, risk: 1, warlordRisk: 2.5, save: true },
-} satisfies Record<AiLevel, { noise: number; risk: number; warlordRisk: number; save: boolean }>;
+  easy: { noise: 40, risk: 0.3, championRisk: 0.6, save: false },
+  normal: { noise: 12, risk: 0.7, championRisk: 1.5, save: true },
+  hard: { noise: 0, risk: 1, championRisk: 2.5, save: true },
+} satisfies Record<AiLevel, { noise: number; risk: number; championRisk: number; save: boolean }>;
 
 /** Simple deterministic noise from the game RNG state, so AI turns replay identically from a save. */
 function noise(state: GameState, salt: number, amount: number): number {
@@ -38,7 +41,29 @@ function noise(state: GameState, salt: number, amount: number): number {
 }
 
 function unitValue(def: UnitDef): number {
-  return def.id === WARLORD.id ? 160 : def.cost;
+  return def.archetype === 'commander' ? 160 : def.cost;
+}
+
+/** Value of casting an ultimate from `dest` (optionally at `target`). */
+function ultValue(state: GameState, unit: Unit, dest: Point, target?: Unit): number {
+  const u = getDef(unit.defId).ult!;
+  const ghost = { ...unit, x: dest.x, y: dest.y };
+  const area = ultArea(state, ghost, dest, target);
+  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  let v = 0;
+  if (u.kind === 'mend') {
+    for (const a of state.units) {
+      if (isEnemy(state, unit.owner, a.owner) || (a.id !== unit.id && !inArea(a))) continue;
+      v += (Math.min(u.power, MAX_HP - a.hp) / MAX_HP) * unitValue(getDef(a.defId));
+    }
+    return v;
+  }
+  const victims = u.kind === 'strike' || u.kind === 'execute' ? (target ? [target] : []) : state.units.filter((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
+  for (const t of victims) {
+    const dmg = Math.min(t.hp, ultDamage(ghost, t));
+    v += (dmg / MAX_HP) * unitValue(getDef(t.defId)) * (dmg >= t.hp ? 1.7 : 1) * (t.boss ? 2.5 : 1);
+  }
+  return v;
 }
 
 /** Approximate total enemy attack that could land on each tile next turn. */
@@ -77,7 +102,7 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
   const def = getDef(unit.defId);
   const cfg = LEVEL[level];
   const me = unit.owner;
-  const isWarlord = def.id === WARLORD.id;
+  const isChamp = def.archetype === 'commander';
   const capturable = () => state.structures.filter((s) => s.owner === null || isEnemy(state, me, s.owner));
   const bosses = state.objective.kind === 'defeatBoss' ? state.units.filter((u) => u.boss && isEnemy(state, me, u.owner)) : [];
   const objectives = () =>
@@ -88,7 +113,7 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
           ...state.structures.filter((s) => s.owner !== null && isEnemy(state, me, s.owner)),
           ...state.structures.filter((s) => s.owner === null),
         ];
-  const field = isWarlord ? fields.get('capture', def.moveType, capturable) : fields.get(bosses.length ? 'boss' : 'objective', def.moveType, objectives);
+  const field = isChamp ? fields.get('capture', def.moveType, capturable) : fields.get(bosses.length ? 'boss' : 'objective', def.moveType, objectives);
   const reach = reachable(state, unit);
   const myValue = unitValue(def);
   let best: Plan | null = null;
@@ -103,7 +128,7 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     const moved = dest.x !== unit.x || dest.y !== unit.y;
     const fd = field[k];
     const positional = Number.isFinite(fd) ? -fd * 4 : -200;
-    const risk = threat[k] * (isWarlord ? cfg.warlordRisk : cfg.risk * 0.4) * (unit.hp / MAX_HP);
+    const risk = threat[k] * (isChamp ? cfg.championRisk : cfg.risk * 0.4) * (unit.hp / MAX_HP);
     const s = structureAt(state, dest.x, dest.y);
     const holdBonus = s && s.owner !== null && isEnemy(state, me, s.owner) ? 20 : 0;
     const base = positional - risk + holdBonus;
@@ -123,13 +148,21 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
       let v = (dealt / MAX_HP) * unitValue(tDef) * (kill ? 1.6 : 1);
       if (t.boss) v *= 2.5;
       v -= (taken / MAX_HP) * myValue * cfg.risk * (taken >= unit.hp ? 1.8 : 1);
-      if (isWarlord) v -= 30;
+      if (isChamp) v -= 30;
       consider(base + 60 + v, dest, { kind: 'attack', target: t.id });
     }
 
     for (const t of healTargets(state, ghost, dest)) {
       const amount = Math.min(3, MAX_HP - t.hp);
       consider(base + 20 + (amount / MAX_HP) * unitValue(getDef(t.defId)), dest, { kind: 'heal', target: t.id });
+    }
+
+    if (def.ult) {
+      if (def.ult.kind === 'quake' || def.ult.kind === 'mend') {
+        if (ultUsefulHere(state, ghost, dest)) consider(base + 40 + ultValue(state, unit, dest), dest, { kind: 'ult' });
+      } else {
+        for (const t of ultTargets(state, ghost, dest)) consider(base + 40 + ultValue(state, unit, dest, t), dest, { kind: 'ult', target: t.id });
+      }
     }
   }
   return best;
@@ -156,13 +189,14 @@ function planSummon(state: GameState, playerId: number, level: AiLevel, fields: 
     });
   };
 
-  if (!hasWarlord(state, playerId)) {
-    if (p.mana < WARLORD.cost) return null;
-    const at = pickTile(WARLORD);
-    return at ? { type: 'summon', at, defId: WARLORD.id } : null;
+  if (!hasChampion(state, playerId)) {
+    const champ = getDef(p.champion);
+    if (p.mana < champ.cost) return null;
+    const at = pickTile(champ);
+    return at ? { type: 'summon', at, defId: champ.id } : null;
   }
 
-  const affordable = options.filter((o) => o.def.cost <= p.mana && o.def.id !== WARLORD.id);
+  const affordable = options.filter((o) => o.def.cost <= p.mana && o.def.archetype !== 'commander');
   // Progression: the highest unlocked unit of a region raises allegiance.
   const progress = p.regions
     .map((r) => options.find((o) => o.def.region === r && o.def.tier === allegianceLevel(p, r)))

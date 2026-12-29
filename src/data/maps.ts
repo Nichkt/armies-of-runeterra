@@ -17,7 +17,7 @@ export interface MapDef {
  * Legend
  *  .  plains   =  road     #  bridge   f  forest   h  hills    M  mountain
  *  ~  shallows D  deep sea s  sand     i  ice      m  mist     z  sludge
- *  N  Nexus    V  village  H  Hexgate  1-8 Warlord start (on plains)
+ *  N  Nexus    V  village  H  Hexgate  1-8 champion start (on plains)
  */
 export const TERRAIN_CHARS: Record<string, TerrainId> = {
   '.': 'plains',
@@ -75,6 +75,51 @@ const EIGHT: [Record<string, string>, Record<string, string>, Record<string, str
 
 export const MAPS: MapDef[] = [
   {
+    id: 'summoners-rift',
+    name: "Summoner's Rift",
+    theme: 'ionia',
+    description: 'Three lanes, a river and a jungle. Push down the turrets and inhibitors and take the enemy Nexus. The pits hold a Nexus of their own.',
+    maxPlayers: 2,
+    vpTarget: 3500,
+    turnLimit: 45,
+    startOrder: [1, 2],
+    rows: mirror2(
+      [
+        'MMMMMMMMMMMMMMMMMMMM',
+        'MN==H===V====V====~M',
+        'M1==.f..ffh.ffhff#fM',
+        'M.===ffff.Vfff..~=.M',
+        'MfHhH=ffffffff.~f=fM',
+        'M.=ff==f.fh..~~f.VfM',
+        'M.=.ffV=.f..N~ff.=.M',
+        'M.=..ff==ff.~..hf=.M',
+        'MfVff.ffV=~~.ffff=.M',
+        'Mh=f.....=#...hff=fM',
+      ],
+      'summoners-rift',
+    ),
+  },
+  {
+    id: 'howling-abyss',
+    name: 'Howling Abyss',
+    theme: 'freljord',
+    description: 'One long frozen bridge over a bottomless chasm. All mid, all fight.',
+    maxPlayers: 2,
+    vpTarget: 2500,
+    turnLimit: 30,
+    startOrder: [1, 2],
+    rows: mirror2(
+      [
+        'MMMMMDDDDDDDDDDDDDDDDDDDDD',
+        'M.h.iiMDDDDDDDDDDDDDDDDDDD',
+        'f..N..ihiDDDDDDDDDDDDDDiDD',
+        '.1..H..V..i.i...V..i.ii...',
+        '..==========.===========..',
+      ],
+      'howling-abyss',
+    ),
+  },
+  {
     id: 'fields-of-valor',
     name: 'Fields of Valor',
     theme: 'demacia',
@@ -123,7 +168,7 @@ export const MAPS: MapDef[] = [
     id: 'sun-disc-ruins',
     name: 'Sun Disc Ruins',
     theme: 'shurima',
-    description: 'Four warlords race across the Shuriman dunes toward the ruins of the old empire.',
+    description: 'Four champions race across the Shuriman dunes toward the ruins of the old empire.',
     maxPlayers: 4,
     vpTarget: 4000,
     turnLimit: 45,
@@ -231,7 +276,7 @@ export const MAPS: MapDef[] = [
     id: 'battle-for-runeterra',
     name: 'Battle for Runeterra',
     theme: 'demacia',
-    description: 'An eight-warlord war across the whole continent.',
+    description: 'An eight-champion war across the whole continent.',
     maxPlayers: 8,
     vpTarget: 6000,
     turnLimit: 60,

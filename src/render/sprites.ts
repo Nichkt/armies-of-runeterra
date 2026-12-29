@@ -1,7 +1,8 @@
-/** Unit sprites: AoG-style shaded figures rendered once per unit/team colour and cached. */
+/** Unit sprites: low-poly 3D models rendered once per unit/team colour into cached 2D canvases. */
 import type { UnitDef } from '../core/types';
-import { ST } from './models/kit';
-import { lookFor } from './models/looks';
+import { lookFor } from './m3/looks';
+import { renderModel } from './m3/render';
+import { ST } from './m3/style';
 
 /** Logical sprite box (world px). Feet anchor sits at (ANCHOR_X, ANCHOR_Y). */
 export const SPRITE_W = 120;
@@ -25,15 +26,8 @@ export function unitSprite(def: UnitDef, teamColor: string): HTMLCanvasElement {
   const key = `${def.id}|${teamColor}`;
   let c = cache.get(key);
   if (c) return c;
-  c = blank();
-  const ctx = c.getContext('2d')!;
-  ctx.scale(RES, RES);
-  ctx.translate(ANCHOR_X, ANCHOR_Y);
-  // Models are authored ~38px tall; draw slightly larger so they read like AoG figures on a 64px tile.
-  ctx.scale(1.18, 1.18);
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  lookFor(def)({ ctx, team: teamColor, st: ST[def.region] });
+  const draw = lookFor(def);
+  c = renderModel((g) => draw({ g, team: teamColor, st: ST[def.region] }), { w: SPRITE_W, h: SPRITE_H, ax: ANCHOR_X, ay: ANCHOR_Y, res: RES, outline: 1.6 });
   cache.set(key, c);
   return c;
 }

@@ -1,4 +1,4 @@
-import { REGION_UNITS, WARLORD, getDef } from '../data/units';
+import { REGION_UNITS, getDef } from '../data/units';
 import { REGIONS } from '../data/regions';
 import { moveCost } from '../data/terrain';
 import type { GameState, Player, PlayableRegionId, Point, Structure, TerrainId, Unit, UnitDef } from './types';
@@ -53,15 +53,15 @@ export function maxAllegiance(player: Player): number {
   return player.regions.reduce((m, r) => Math.max(m, allegianceLevel(player, r)), 0);
 }
 
-export function hasWarlord(state: GameState, player: number): boolean {
-  return state.units.some((u) => u.owner === player && u.defId === WARLORD.id);
+export function hasChampion(state: GameState, player: number): boolean {
+  return state.units.some((u) => u.owner === player && getDef(u.defId).archetype === 'commander');
 }
 
-/** Units a player may summon, with a reason when locked. */
+/** Units a player may summon, with a reason when locked. A fallen champion can be summoned again. */
 export function summonOptions(state: GameState, playerId: number): { def: UnitDef; locked: string | null }[] {
   const p = state.players[playerId];
   const out: { def: UnitDef; locked: string | null }[] = [];
-  if (!hasWarlord(state, playerId)) out.push({ def: WARLORD, locked: null });
+  if (!hasChampion(state, playerId) && p.champion) out.push({ def: getDef(p.champion), locked: null });
   for (const r of p.regions) {
     const lvl = allegianceLevel(p, r);
     for (const d of REGION_UNITS[r]) out.push({ def: d, locked: d.tier > lvl ? `Requires ${REGIONS[r].name} allegiance ${d.tier}` : null });
@@ -127,6 +127,46 @@ export function canCaptureAt(state: GameState, unit: Unit, at: Point): boolean {
   const s = structureAt(state, at.x, at.y);
   if (!s) return false;
   return s.owner === null || isEnemy(state, unit.owner, s.owner);
+}
+
+export function ultReady(unit: Unit): boolean {
+  return !!getDef(unit.defId).ult && (unit.ultCd ?? 0) <= 0;
+}
+
+/** Enemies a champion's targeted ultimate can hit from a tile ([] for self-centred ultimates). */
+export function ultTargets(state: GameState, unit: Unit, from: Point): Unit[] {
+  const u = getDef(unit.defId).ult;
+  if (!u || !ultReady(unit) || u.kind === 'quake' || u.kind === 'mend') return [];
+  return state.units.filter((t) => isEnemy(state, unit.owner, t.owner) && dist(from, t) >= 1 && dist(from, t) <= u.range);
+}
+
+/** Tiles affected by an ultimate cast from `from` (at `target` for targeted kinds). */
+export function ultArea(state: GameState, unit: Unit, from: Point, target?: Point): Point[] {
+  const u = getDef(unit.defId).ult;
+  if (!u) return [];
+  if (u.kind === 'strike' || u.kind === 'execute') return target ? [target] : [];
+  const center = u.kind === 'blast' ? target : from;
+  if (!center) return [];
+  const r = u.kind === 'blast' ? 1 : u.range;
+  const out: Point[] = [];
+  for (let dy = -r; dy <= r; dy++)
+    for (let dx = -r; dx <= r; dx++) {
+      const x = center.x + dx;
+      const y = center.y + dy;
+      if (Math.abs(dx) + Math.abs(dy) <= r && inBounds(state, x, y)) out.push({ x, y });
+    }
+  return out;
+}
+
+/** Whether a self-centred ultimate would do anything from this tile. */
+export function ultUsefulHere(state: GameState, unit: Unit, from: Point): boolean {
+  const u = getDef(unit.defId).ult;
+  if (!u || !ultReady(unit)) return false;
+  const area = ultArea(state, unit, from);
+  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  if (u.kind === 'quake') return state.units.some((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
+  if (u.kind === 'mend') return state.units.some((t) => !isEnemy(state, unit.owner, t.owner) && (t.id === unit.id ? unit.hp < MAX_HP : inArea(t) && t.hp < MAX_HP));
+  return false;
 }
 
 /** Income/VP of a structure is halved while an enemy unit stands on it. */

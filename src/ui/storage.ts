@@ -9,6 +9,10 @@ const SETTINGS = 'aor.settings';
 export interface Settings {
   animSpeed: number;
   confirmEndTurn: boolean;
+  /** Civ-style: select the next unit needing orders after each action. */
+  autoSelect: boolean;
+  /** Board view rotation in quarter turns (0-3). */
+  rotation: number;
 }
 
 function read(key: string): string | null {
@@ -63,7 +67,7 @@ export const storage = {
   },
   resetCampaign: () => write(CAMPAIGN, null),
   settings(): Settings {
-    const d: Settings = { animSpeed: 1, confirmEndTurn: true };
+    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0 };
     try {
       return { ...d, ...JSON.parse(read(SETTINGS) ?? '{}') };
     } catch {
