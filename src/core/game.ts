@@ -1,0 +1,397 @@
+import { MAP_BY_ID, parseMap } from '../data/maps';
+import { PLAYER_COLORS, REGIONS, rivalPenalty } from '../data/regions';
+import { getDef, WARLORD } from '../data/units';
+import { resolveAttack } from './combat';
+import { pathTo } from './pathfinding';
+import {
+  ALLEGIANCE_PER_LEVEL,
+  allegianceLevel,
+  attackTargets,
+  canCaptureAt,
+  canStand,
+  currentPlayer,
+  dist,
+  healTargets,
+  incomeFor,
+  log,
+  MAX_HP,
+  structureAt,
+  summonOptions,
+  summonTiles,
+  terrainAt,
+  unitAt,
+  unitById,
+} from './queries';
+import { randomSeed } from './rng';
+import type { AiLevel, Command, CommandResult, GameEvent, GameState, MapTheme, Objective, PlayableRegionId, Point, StructureKind, Unit } from './types';
+
+export const STARTING_MANA = 40;
+export const HEAL_ON_STRUCTURE = 2;
+export const REGEN = 2;
+export const MEND = 3;
+
+export interface PlayerSetup {
+  name: string;
+  kind: 'human' | 'ai';
+  aiLevel?: AiLevel;
+  regions: PlayableRegionId[];
+  team?: number;
+  color?: string;
+  mana?: number;
+}
+
+export interface GameSetup {
+  mapId: string;
+  players: PlayerSetup[];
+  seed?: number;
+  objective?: Objective;
+  vpTarget?: number;
+  turnLimit?: number;
+  campaignMissionId?: string;
+  /** Extra pre-placed units (campaign). */
+  units?: { owner: number; defId: string; x: number; y: number; boss?: boolean }[];
+  /** Pre-owned structures (campaign). */
+  owned?: { x: number; y: number; owner: number }[];
+  /** Override structures entirely, e.g. to add campaign-only buildings. */
+  extraStructures?: { x: number; y: number; kind: StructureKind; owner: number | null }[];
+  /** Skip giving a starting Warlord to these player indices. */
+  noWarlord?: number[];
+  /** Units placed on free tiles nearest each player's start (campaign). */
+  armies?: { owner: number; defIds: string[]; boss?: string }[];
+  /** Players who begin already holding the Nexus nearest their start. */
+  startWithNexus?: number[];
+  theme?: MapTheme;
+}
+
+export function createGame(setup: GameSetup): GameState {
+  const map = MAP_BY_ID[setup.mapId];
+  if (!map) throw new Error(`Unknown map ${setup.mapId}`);
+  if (setup.players.length < 2 || setup.players.length > map.maxPlayers) throw new Error(`This map supports 2-${map.maxPlayers} players`);
+  const parsed = parseMap(map.rows);
+  const state: GameState = {
+    version: 1,
+    mapId: map.id,
+    mapName: map.name,
+    theme: setup.theme ?? map.theme,
+    width: parsed.width,
+    height: parsed.height,
+    terrain: parsed.terrain,
+    structures: parsed.structures.map((s) => ({ ...s, owner: null })),
+    players: setup.players.map((p, i) => ({
+      id: i,
+      name: p.name,
+      color: p.color ?? PLAYER_COLORS[i % PLAYER_COLORS.length],
+      kind: p.kind,
+      aiLevel: p.aiLevel ?? 'normal',
+      team: p.team ?? i,
+      regions: [...p.regions],
+      mana: p.mana ?? STARTING_MANA,
+      // The original rules: +25 VP for each player whose turn comes before yours.
+      vp: 25 * i,
+      allegiance: Object.fromEntries(p.regions.map((r) => [r, 0])),
+      alive: true,
+    })),
+    units: [],
+    nextUnitId: 1,
+    current: 0,
+    round: 1,
+    turnLimit: setup.turnLimit ?? map.turnLimit,
+    vpTarget: setup.vpTarget ?? map.vpTarget,
+    rng: setup.seed ?? randomSeed(),
+    objective: setup.objective ?? { kind: 'standard' },
+    campaignMissionId: setup.campaignMissionId,
+    status: 'playing',
+    winners: [],
+    winReason: '',
+    log: [],
+  };
+  for (const e of setup.extraStructures ?? []) {
+    state.structures = state.structures.filter((s) => s.x !== e.x || s.y !== e.y);
+    state.structures.push({ ...e });
+  }
+  for (const o of setup.owned ?? []) {
+    const s = structureAt(state, o.x, o.y);
+    if (s) s.owner = o.owner;
+  }
+  setup.players.forEach((_, i) => {
+    if (setup.noWarlord?.includes(i)) return;
+    const start = parsed.starts[map.startOrder[i]];
+    if (!start) throw new Error(`Map ${map.id} has no start ${map.startOrder[i]}`);
+    spawn(state, i, WARLORD.id, start, false);
+  });
+  for (const u of setup.units ?? []) {
+    const unit = spawn(state, u.owner, u.defId, u, false);
+    if (u.boss) unit.boss = true;
+  }
+  for (const owner of setup.startWithNexus ?? []) {
+    const start = parsed.starts[map.startOrder[owner]];
+    const free = state.structures.filter((s) => s.kind === 'nexus' && s.owner === null);
+    if (!free.length) continue;
+    free.reduce((a, b) => (dist(b, start) < dist(a, start) ? b : a)).owner = owner;
+  }
+  for (const army of setup.armies ?? []) {
+    const start = parsed.starts[map.startOrder[army.owner]];
+    const ids = army.boss ? [army.boss, ...army.defIds] : army.defIds;
+    ids.forEach((defId, i) => {
+      const at = nearestFree(state, start, defId);
+      if (!at) throw new Error(`No room for ${defId}`);
+      const unit = spawn(state, army.owner, defId, at, false);
+      if (army.boss && i === 0) unit.boss = true;
+    });
+  }
+  log(state, `The battle for ${map.name} begins!`);
+  beginTurn(state);
+  return state;
+}
+
+function spawn(state: GameState, owner: number, defId: string, at: Point, acted: boolean): Unit {
+  getDef(defId);
+  const unit: Unit = { id: state.nextUnitId++, defId, owner, x: at.x, y: at.y, hp: MAX_HP, acted, undyingUsed: false };
+  state.units.push(unit);
+  return unit;
+}
+
+/** Closest free tile (no unit, no structure) the unit can stand on, by breadth-first search. */
+function nearestFree(state: GameState, from: Point, defId: string): Point | null {
+  const def = getDef(defId);
+  const seen = new Set<number>([from.y * state.width + from.x]);
+  const queue: Point[] = [from];
+  while (queue.length) {
+    const p = queue.shift()!;
+    if (canStand(state, def, p.x, p.y) && !unitAt(state, p.x, p.y) && !structureAt(state, p.x, p.y)) return p;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const n = { x: p.x + dx, y: p.y + dy };
+      const k = n.y * state.width + n.x;
+      if (n.x < 0 || n.y < 0 || n.x >= state.width || n.y >= state.height || seen.has(k)) continue;
+      seen.add(k);
+      queue.push(n);
+    }
+  }
+  return null;
+}
+
+/** Income, VP, healing and hazards for the current player. */
+export function beginTurn(state: GameState): GameEvent[] {
+  const events: GameEvent[] = [];
+  const p = currentPlayer(state);
+  const inc = incomeFor(state, p.id);
+  p.mana += inc.mana;
+  p.vp += inc.vp;
+  for (const u of state.units) {
+    if (u.owner !== p.id) continue;
+    u.acted = false;
+    const def = getDef(u.defId);
+    let heal = 0;
+    const s = structureAt(state, u.x, u.y);
+    if (s && s.owner === p.id) heal += HEAL_ON_STRUCTURE;
+    if (def.abilities.includes('regenerate')) heal += REGEN;
+    heal = Math.min(heal, MAX_HP - u.hp);
+    if (heal > 0) {
+      u.hp += heal;
+      events.push({ type: 'heal', unitId: u.id, amount: heal, x: u.x, y: u.y });
+    }
+    if (terrainAt(state, u.x, u.y) === 'sludge' && def.region !== 'zaun' && def.moveType !== 'flying' && u.hp > 1) {
+      u.hp -= 1;
+      events.push({ type: 'damage', unitId: u.id, amount: 1, x: u.x, y: u.y });
+    }
+  }
+  events.unshift({ type: 'turn', player: p.id, round: state.round });
+  checkVictory(state, events);
+  return events;
+}
+
+function fail(error: string): CommandResult {
+  return { ok: false, error, events: [] };
+}
+
+export function applyCommand(state: GameState, cmd: Command): CommandResult {
+  if (state.status !== 'playing') return fail('The game is over.');
+  switch (cmd.type) {
+    case 'unit':
+      return unitCommand(state, cmd);
+    case 'summon':
+      return summonCommand(state, cmd.at, cmd.defId);
+    case 'endTurn':
+      return { ok: true, events: endTurn(state) };
+  }
+}
+
+function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>): CommandResult {
+  const unit = unitById(state, cmd.unitId);
+  if (!unit) return fail('No such unit.');
+  if (unit.owner !== state.current) return fail('Not your unit.');
+  if (unit.acted) return fail('That unit has already acted.');
+  const def = getDef(unit.defId);
+  const route = pathTo(state, unit, cmd.dest);
+  if (!route) return fail('Cannot move there.');
+  const moved = route.teleport ? 0 : route.path.length - 1;
+  const hasMoved = cmd.dest.x !== unit.x || cmd.dest.y !== unit.y;
+  const action = cmd.action;
+
+  // Validate the action from the destination before mutating anything.
+  if (action.kind === 'attack') {
+    const target = unitById(state, action.target);
+    if (!target) return fail('No such target.');
+    const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
+    if (!attackTargets(state, ghost, cmd.dest, hasMoved).some((t) => t.id === target.id)) return fail('Target is not attackable from there.');
+  } else if (action.kind === 'capture') {
+    if (!canCaptureAt(state, unit, cmd.dest)) return fail('Nothing to capture there.');
+  } else if (action.kind === 'heal') {
+    const ghost = { ...unit, x: cmd.dest.x, y: cmd.dest.y };
+    if (!healTargets(state, ghost, cmd.dest).some((t) => t.id === action.target)) return fail('Cannot mend that unit.');
+  }
+
+  const events: GameEvent[] = [];
+  if (hasMoved) {
+    unit.x = cmd.dest.x;
+    unit.y = cmd.dest.y;
+    events.push({ type: 'move', unitId: unit.id, path: route.path });
+  }
+  unit.acted = true;
+
+  if (action.kind === 'attack') {
+    events.push(...resolveAttack(state, unit, unitById(state, action.target)!, moved));
+  } else if (action.kind === 'capture') {
+    const s = structureAt(state, unit.x, unit.y)!;
+    const prev = s.owner;
+    s.owner = unit.owner;
+    events.push({ type: 'capture', x: s.x, y: s.y, owner: unit.owner });
+    log(state, `${state.players[unit.owner].name} claims a ${s.kind}${prev !== null ? ` from ${state.players[prev].name}` : ''}.`);
+  } else if (action.kind === 'heal') {
+    const t = unitById(state, action.target)!;
+    const amount = Math.min(MEND, MAX_HP - t.hp);
+    t.hp += amount;
+    events.push({ type: 'heal', unitId: t.id, amount, x: t.x, y: t.y });
+    log(state, `${def.name} mends ${getDef(t.defId).name}.`);
+  }
+  checkVictory(state, events);
+  return { ok: true, events };
+}
+
+export function summonCommand(state: GameState, at: Point, defId: string): CommandResult {
+  const p = currentPlayer(state);
+  const option = summonOptions(state, p.id).find((o) => o.def.id === defId);
+  if (!option) return fail('You cannot summon that unit.');
+  if (option.locked) return fail(option.locked);
+  const def = option.def;
+  if (p.mana < def.cost) return fail('Not enough mana.');
+  if (!summonTiles(state, p.id, def).some((t) => t.x === at.x && t.y === at.y)) return fail('Units must be summoned on or next to your Nexus.');
+  p.mana -= def.cost;
+  const unit = spawn(state, p.id, def.id, at, true);
+  log(state, `${p.name} summons ${def.name}.`);
+  if (def.region !== 'neutral') gainAllegiance(state, p.id, def.region, def.tier);
+  return { ok: true, events: [{ type: 'summon', unitId: unit.id }] };
+}
+
+/** Summoning the highest unit currently unlocked in a region raises its allegiance and lowers its rivals'. */
+export function gainAllegiance(state: GameState, playerId: number, region: PlayableRegionId, tier: number): void {
+  const p = state.players[playerId];
+  const level = allegianceLevel(p, region);
+  if (tier !== level || level >= 11) return;
+  p.allegiance[region] = (p.allegiance[region] ?? 0) + ALLEGIANCE_PER_LEVEL;
+  for (const other of p.regions) {
+    const pen = rivalPenalty(region, other);
+    if (pen > 0) p.allegiance[other] = Math.max(0, (p.allegiance[other] ?? 0) - pen);
+  }
+  log(state, `${p.name}'s allegiance with ${REGIONS[region].name} rises to ${allegianceLevel(p, region)}.`);
+}
+
+export function endTurn(state: GameState): GameEvent[] {
+  const events: GameEvent[] = [];
+  const n = state.players.length;
+  let next = state.current;
+  for (let i = 0; i < n; i++) {
+    next = (next + 1) % n;
+    if (state.players[next].alive) break;
+  }
+  if (next <= state.current) {
+    state.round += 1;
+    if (state.round > state.turnLimit) {
+      finishOnTurnLimit(state, events);
+      return events;
+    }
+    if (state.objective.kind === 'survive' && state.round > state.objective.rounds && teamAlive(state, 0)) {
+      endGame(state, teamPlayers(state, 0), `Held out for ${state.objective.rounds} rounds.`, events);
+      return events;
+    }
+  }
+  state.current = next;
+  events.push(...beginTurn(state));
+  return events;
+}
+
+function teamPlayers(state: GameState, team: number): number[] {
+  return state.players.filter((p) => p.team === team).map((p) => p.id);
+}
+
+function teamAlive(state: GameState, team: number): boolean {
+  return state.players.some((p) => p.team === team && p.alive);
+}
+
+function endGame(state: GameState, winners: number[], reason: string, events: GameEvent[]): void {
+  state.status = 'ended';
+  state.winners = winners;
+  state.winReason = reason;
+  log(state, reason);
+  events.push({ type: 'gameOver', winners, reason });
+}
+
+function finishOnTurnLimit(state: GameState, events: GameEvent[]): void {
+  if (state.objective.kind !== 'standard') {
+    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive).map((p) => p.id), 'Time ran out before the objective was met.', events);
+    return;
+  }
+  const alive = state.players.filter((p) => p.alive);
+  const best = Math.max(...alive.map((p) => p.vp));
+  const winners = alive.filter((p) => p.vp === best).map((p) => p.id);
+  endGame(state, winners, `Turn limit reached. ${winners.map((w) => state.players[w].name).join(' & ')} led with ${best} VP.`, events);
+}
+
+/** Eliminations plus every victory condition that applies to the current objective. */
+export function checkVictory(state: GameState, events: GameEvent[]): void {
+  if (state.status !== 'playing') return;
+  for (const p of state.players) {
+    if (!p.alive) continue;
+    const hasUnits = state.units.some((u) => u.owner === p.id);
+    const hasNexus = state.structures.some((s) => s.kind === 'nexus' && s.owner === p.id);
+    if (!hasUnits && !hasNexus) {
+      p.alive = false;
+      for (const s of state.structures) if (s.owner === p.id) s.owner = null;
+      events.push({ type: 'eliminated', player: p.id });
+      log(state, `${p.name} has been eliminated.`);
+    }
+  }
+  const teams = new Set(state.players.filter((p) => p.alive).map((p) => p.team));
+  if (teams.size <= 1) {
+    const team = [...teams][0];
+    endGame(state, team === undefined ? [] : teamPlayers(state, team), 'All rivals have been defeated.', events);
+    return;
+  }
+  const obj = state.objective;
+  if (obj.kind === 'standard') {
+    const winner = state.players.find((p) => p.alive && p.vp >= state.vpTarget);
+    if (winner) endGame(state, [winner.id], `${winner.name} reached ${state.vpTarget} victory points.`, events);
+  } else if (obj.kind !== 'survive' && !teamAlive(state, 0)) {
+    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive).map((p) => p.id), 'Your forces have fallen.', events);
+  } else if (obj.kind === 'defeatBoss') {
+    if (!state.units.some((u) => u.boss)) endGame(state, teamPlayers(state, 0), 'The enemy champion has fallen!', events);
+  } else if (obj.kind === 'captureAll') {
+    const all = state.structures.filter((s) => s.kind === obj.structure);
+    if (all.length && all.every((s) => s.owner !== null && state.players[s.owner].team === 0)) {
+      endGame(state, teamPlayers(state, 0), `Every ${obj.structure} is under your control.`, events);
+    }
+  }
+  if (obj.kind === 'survive' && !teamAlive(state, 0)) {
+    endGame(state, state.players.filter((p) => p.team !== 0 && p.alive).map((p) => p.id), 'Your forces have fallen.', events);
+  }
+}
+
+export function serialize(state: GameState): string {
+  return JSON.stringify(state);
+}
+
+export function deserialize(json: string): GameState {
+  const s = JSON.parse(json) as GameState;
+  if (s.version !== 1 || !Array.isArray(s.terrain)) throw new Error('Unrecognised save file.');
+  return s;
+}

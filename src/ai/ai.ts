@@ -1,0 +1,203 @@
+import { previewAttack } from '../core/combat';
+import { distanceField, reachable } from '../core/pathfinding';
+import {
+  allegianceLevel,
+  attackTargets,
+  canCaptureAt,
+  hasWarlord,
+  healTargets,
+  idx,
+  incomeFor,
+  isEnemy,
+  MAX_HP,
+  structureAt,
+  summonOptions,
+  summonTiles,
+} from '../core/queries';
+import type { AiLevel, Command, GameState, MoveType, Point, Unit, UnitAction, UnitDef } from '../core/types';
+import { getDef, WARLORD } from '../data/units';
+
+const STRUCTURE_VALUE = { nexus: 140, hexgate: 100, village: 70 } as const;
+
+interface Plan {
+  score: number;
+  cmd: Command;
+}
+
+const LEVEL = {
+  easy: { noise: 40, risk: 0.3, warlordRisk: 0.6, save: false },
+  normal: { noise: 12, risk: 0.7, warlordRisk: 1.5, save: true },
+  hard: { noise: 0, risk: 1, warlordRisk: 2.5, save: true },
+} satisfies Record<AiLevel, { noise: number; risk: number; warlordRisk: number; save: boolean }>;
+
+/** Simple deterministic noise from the game RNG state, so AI turns replay identically from a save. */
+function noise(state: GameState, salt: number, amount: number): number {
+  if (!amount) return 0;
+  const h = Math.sin((state.rng ^ (salt * 2654435761)) % 100000) * 10000;
+  return (h - Math.floor(h)) * amount;
+}
+
+function unitValue(def: UnitDef): number {
+  return def.id === WARLORD.id ? 160 : def.cost;
+}
+
+/** Approximate total enemy attack that could land on each tile next turn. */
+function threatMap(state: GameState, playerId: number): Float64Array {
+  const t = new Float64Array(state.width * state.height);
+  for (const e of state.units) {
+    if (!isEnemy(state, e.owner, playerId)) continue;
+    const d = getDef(e.defId);
+    const reach = d.move + d.maxRange;
+    const power = d.attack * (e.hp / MAX_HP);
+    for (let y = Math.max(0, e.y - reach); y <= Math.min(state.height - 1, e.y + reach); y++) {
+      for (let x = Math.max(0, e.x - reach); x <= Math.min(state.width - 1, e.x + reach); x++) {
+        if (Math.abs(x - e.x) + Math.abs(y - e.y) <= reach) t[idx(state, x, y)] += power;
+      }
+    }
+  }
+  return t;
+}
+
+class FieldCache {
+  private cache = new Map<string, Float64Array>();
+  constructor(private state: GameState) {}
+  get(key: string, moveType: MoveType, sources: () => Point[]): Float64Array {
+    const k = `${key}:${moveType}`;
+    let f = this.cache.get(k);
+    if (!f) {
+      const src = sources();
+      f = src.length ? distanceField(this.state, src, moveType) : new Float64Array(this.state.width * this.state.height).fill(0);
+      this.cache.set(k, f);
+    }
+    return f;
+  }
+}
+
+function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: FieldCache, threat: Float64Array): Plan | null {
+  const def = getDef(unit.defId);
+  const cfg = LEVEL[level];
+  const me = unit.owner;
+  const isWarlord = def.id === WARLORD.id;
+  const capturable = () => state.structures.filter((s) => s.owner === null || isEnemy(state, me, s.owner));
+  const bosses = state.objective.kind === 'defeatBoss' ? state.units.filter((u) => u.boss && isEnemy(state, me, u.owner)) : [];
+  const objectives = () =>
+    bosses.length
+      ? bosses
+      : [
+          ...state.units.filter((u) => isEnemy(state, me, u.owner)),
+          ...state.structures.filter((s) => s.owner !== null && isEnemy(state, me, s.owner)),
+          ...state.structures.filter((s) => s.owner === null),
+        ];
+  const field = isWarlord ? fields.get('capture', def.moveType, capturable) : fields.get(bosses.length ? 'boss' : 'objective', def.moveType, objectives);
+  const reach = reachable(state, unit);
+  const myValue = unitValue(def);
+  let best: Plan | null = null;
+  let salt = unit.id * 31;
+  const consider = (score: number, dest: Point, action: UnitAction) => {
+    score += noise(state, salt++, cfg.noise);
+    if (!best || score > best.score) best = { score, cmd: { type: 'unit', unitId: unit.id, dest: { x: dest.x, y: dest.y }, action } };
+  };
+
+  for (const [k, node] of reach) {
+    const dest = { x: k % state.width, y: Math.floor(k / state.width) };
+    const moved = dest.x !== unit.x || dest.y !== unit.y;
+    const fd = field[k];
+    const positional = Number.isFinite(fd) ? -fd * 4 : -200;
+    const risk = threat[k] * (isWarlord ? cfg.warlordRisk : cfg.risk * 0.4) * (unit.hp / MAX_HP);
+    const s = structureAt(state, dest.x, dest.y);
+    const holdBonus = s && s.owner !== null && isEnemy(state, me, s.owner) ? 20 : 0;
+    const base = positional - risk + holdBonus;
+
+    consider(base, dest, { kind: 'wait' });
+
+    if (canCaptureAt(state, unit, dest)) {
+      const sv = STRUCTURE_VALUE[s!.kind] + (s!.owner !== null ? 40 : 0);
+      consider(base + 200 + sv, dest, { kind: 'capture' });
+    }
+
+    const ghost = { ...unit, x: dest.x, y: dest.y };
+    for (const t of attackTargets(state, ghost, dest, moved)) {
+      const tDef = getDef(t.defId);
+      const { dealt, taken } = previewAttack(state, ghost, dest, t, node.teleport ? 0 : node.cost);
+      const kill = dealt >= t.hp;
+      let v = (dealt / MAX_HP) * unitValue(tDef) * (kill ? 1.6 : 1);
+      if (t.boss) v *= 2.5;
+      v -= (taken / MAX_HP) * myValue * cfg.risk * (taken >= unit.hp ? 1.8 : 1);
+      if (isWarlord) v -= 30;
+      consider(base + 60 + v, dest, { kind: 'attack', target: t.id });
+    }
+
+    for (const t of healTargets(state, ghost, dest)) {
+      const amount = Math.min(3, MAX_HP - t.hp);
+      consider(base + 20 + (amount / MAX_HP) * unitValue(getDef(t.defId)), dest, { kind: 'heal', target: t.id });
+    }
+  }
+  return best;
+}
+
+function planSummon(state: GameState, playerId: number, level: AiLevel, fields: FieldCache): Command | null {
+  const p = state.players[playerId];
+  const cfg = LEVEL[level];
+  const options = summonOptions(state, playerId).filter((o) => !o.locked);
+  if (!options.length) return null;
+
+  const pickTile = (def: UnitDef): Point | null => {
+    const tiles = summonTiles(state, playerId, def);
+    if (!tiles.length) return null;
+    const f = fields.get('objective', def.moveType, () => [
+      ...state.units.filter((u) => isEnemy(state, playerId, u.owner)),
+      ...state.structures.filter((s) => s.owner === null || isEnemy(state, playerId, s.owner!)),
+    ]);
+    // Keep the Nexus tile itself free when possible so later summons are not blocked.
+    return tiles.reduce((a, b) => {
+      const sa = f[idx(state, a.x, a.y)] + (structureAt(state, a.x, a.y) ? 3 : 0);
+      const sb = f[idx(state, b.x, b.y)] + (structureAt(state, b.x, b.y) ? 3 : 0);
+      return sb < sa ? b : a;
+    });
+  };
+
+  if (!hasWarlord(state, playerId)) {
+    if (p.mana < WARLORD.cost) return null;
+    const at = pickTile(WARLORD);
+    return at ? { type: 'summon', at, defId: WARLORD.id } : null;
+  }
+
+  const affordable = options.filter((o) => o.def.cost <= p.mana && o.def.id !== WARLORD.id);
+  // Progression: the highest unlocked unit of a region raises allegiance.
+  const progress = p.regions
+    .map((r) => options.find((o) => o.def.region === r && o.def.tier === allegianceLevel(p, r)))
+    .filter((o): o is NonNullable<typeof o> => !!o && allegianceLevel(p, o.def.region as typeof p.regions[number]) < 11)
+    .sort((a, b) => a.def.cost - b.def.cost);
+  const nextProgress = progress[0];
+  if (nextProgress && nextProgress.def.cost <= p.mana) {
+    const at = pickTile(nextProgress.def);
+    if (at) return { type: 'summon', at, defId: nextProgress.def.id };
+  }
+  if (cfg.save && nextProgress) {
+    const income = incomeFor(state, playerId).mana;
+    if (p.mana + income >= nextProgress.def.cost && p.mana >= nextProgress.def.cost * 0.5) return null;
+  }
+  if (!affordable.length) return null;
+  affordable.sort((a, b) => b.def.cost - a.def.cost);
+  const pick = level === 'easy' ? affordable[Math.floor(noise(state, p.mana + 7, affordable.length))] ?? affordable[0] : affordable[0];
+  const at = pickTile(pick.def);
+  return at ? { type: 'summon', at, defId: pick.def.id } : null;
+}
+
+/** The next command the AI wants to issue this turn, or an endTurn when done. */
+export function aiNextCommand(state: GameState, playerId: number): Command {
+  const level = state.players[playerId].aiLevel;
+  const fields = new FieldCache(state);
+  const threat = threatMap(state, playerId);
+  let best: Plan | null = null;
+  for (const u of state.units) {
+    if (u.owner !== playerId || u.acted) continue;
+    const plan = planForUnit(state, u, level, fields, threat);
+    if (plan && (!best || plan.score > best.score)) best = plan;
+  }
+  if (best) return best.cmd;
+  const summon = planSummon(state, playerId, level, fields);
+  if (summon) return summon;
+  return { type: 'endTurn' };
+}
+

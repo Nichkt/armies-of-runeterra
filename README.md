@@ -1,0 +1,64 @@
+# Armies of Runeterra
+
+A fan-made, turn-based strategy game in the style of FunOrb's *Armies of Gielinor*, re-themed with the regions of Runeterra. Each player leads a **Warlord**, claims **Villages**, **Hexgates** and **Nexuses**, earns mana, and summons units from three chosen regions plus the Wilds.
+
+Regions: Bandle City, Bilgewater, Demacia, The Freljord, Icathia, Ionia, Noxus, Piltover, the Shadow Isles, Shurima, Zaun. Each region has 11 units (tiers 1–11). The **Wilds of Runeterra** add 8 neutral monsters, ending with Baron Nashor.
+
+## Run it
+
+```sh
+npm install
+npm run dev        # play at http://localhost:5173
+npm run build      # typecheck + production build into dist/
+npm test           # unit tests (vitest)
+npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
+```
+
+## Modes
+
+- **Skirmish:** 2–8 seats on any map, each set to Human (hot-seat), AI Easy, Normal or Hard, or Closed. Each seat picks 3 regions. You can also set the VP target and turn limit.
+- **Campaign:** 11 linked missions, from *A Shard in the Bandlewood* to *The Last Rune*. Missions unlock in order and progress is saved in your browser.
+- **Codex:** every unit, ability and terrain type.
+- The game autosaves; use **Continue** to resume. You can also save to a manual slot from the in-game menu.
+
+## Rules in brief
+
+- **Turn:** collect mana from your structures (halved if an enemy unit stands on one), then move and act with each unit, summon units at your Nexuses, and end your turn.
+- **Capturing:** only the Warlord can capture structures. If your Warlord falls, you can summon a new one.
+- **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other.
+- **Combat:** damage depends on attack against defense, the attacker's remaining HP, and terrain cover. Defenders strike back if they're in range. Abilities include Flying, Ranged, Magic, Stealth, Undying, Spell Shield, Splash, Lifesteal, Mend, Charge and First Strike.
+- **Victory:** eliminate every rival, reach the map's VP target, or hold the most VP when the turn limit runs out.
+
+## Controls
+
+| Key | Action |
+| --- | --- |
+| Left-click | Select, move, attack or capture |
+| Right-click / Esc | Cancel; Esc also closes dialogs |
+| Space | Cycle through your units |
+| Enter | Highlight units that haven't acted |
+| W | Wait after moving (otherwise pans up) |
+| C | Capture after moving the Warlord onto a structure |
+| S | Summon menu |
+| E | End turn |
+| Arrows / A / D, mouse drag | Pan |
+| + / −, mouse wheel | Zoom |
+| F | Fit the map to the screen |
+
+## Project layout
+
+```
+src/core     pure, serializable game logic (state, pathfinding, combat, economy, victory)
+src/data     regions, units, terrain, maps, campaign missions
+src/ai       heuristic AI (easy / normal / hard)
+src/render   canvas renderer, procedural terrain and unit sprites, animations
+src/ui       screens, HUD, dialogs, local storage
+tests/       vitest unit tests
+e2e/         Playwright smoke tests
+```
+
+All art is drawn procedurally in code, and the game uses no Riot Games assets.
+
+## Disclaimer
+
+Armies of Runeterra is a non-commercial fan project. It isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc. The gameplay is inspired by *Armies of Gielinor* by Jagex, and this project isn't affiliated with Jagex.

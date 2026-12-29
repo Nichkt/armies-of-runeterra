@@ -1,0 +1,473 @@
+import { createGame, type GameSetup, type PlayerSetup } from '../core/game';
+import type { AiLevel, GameState, PlayableRegionId, RegionId } from '../core/types';
+import { CAMPAIGN_BLURB, CAMPAIGN_TITLE, MISSIONS, type Mission, MISSION_BY_ID } from '../data/campaign';
+import { MAPS, MAP_BY_ID } from '../data/maps';
+import { PLAYABLE_REGIONS, REGIONS, MAJOR_RIVALS, PLAYER_COLORS } from '../data/regions';
+import { TERRAIN } from '../data/terrain';
+import { ABILITY_INFO, REGION_UNITS, WARLORD } from '../data/units';
+import { mapPreview } from '../render/terrain';
+import { unitIcon } from '../render/sprites';
+import { button, clear, h, modal, toast } from './dom';
+import { GameScreen } from './game-screen';
+import { storage } from './storage';
+
+const DISCLAIMER =
+  "Armies of Runeterra is a non-commercial fan project. It isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, League of Legends and Runeterra are trademarks or registered trademarks of Riot Games, Inc. Gameplay is inspired by Jagex's FunOrb title Armies of Gielinor. All art is drawn procedurally in code.";
+
+type Kind = 'human' | AiLevel | 'off';
+
+interface SeatConfig {
+  name: string;
+  kind: Kind;
+  regions: PlayableRegionId[];
+}
+
+export class App {
+  private root: HTMLElement;
+  private game: GameScreen | null = null;
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+  }
+
+  private reset(): void {
+    this.game?.destroy();
+    this.game = null;
+    document.querySelectorAll('.overlay').forEach((o) => o.remove());
+    clear(this.root);
+  }
+
+  // ------------------------------------------------------------------ title
+
+  title(): void {
+    this.reset();
+    const auto = storage.loadAutosave();
+    const slot = storage.loadSlot();
+    const crest = h('canvas', { class: 'crest', width: 640, height: 120 });
+    this.root.append(
+      h(
+        'div',
+        { class: 'screen title-screen' },
+        crest,
+        h('h1', { class: 'logo' }, 'Armies of ', h('span', {}, 'Runeterra')),
+        h('p', { class: 'tagline' }, 'Eleven nations. One world. Summon your armies and claim it.'),
+        h(
+          'div',
+          { class: 'title-menu' },
+          auto ? button(`Continue: ${auto.mapName}, round ${auto.round}`, () => this.play(auto), 'primary', { 'data-testid': 'continue' }) : null,
+          button('Skirmish', () => this.skirmish(), auto ? '' : 'primary', { 'data-testid': 'skirmish' }),
+          button('Campaign', () => this.campaign(), '', { 'data-testid': 'campaign' }),
+          slot ? button(`Load saved game (${slot.mapName}, round ${slot.round})`, () => this.play(slot)) : null,
+          button('Codex', () => this.codex(), '', { 'data-testid': 'codex' }),
+          button('How to play', () => this.rules(), '', { 'data-testid': 'rules' }),
+        ),
+        h('p', { class: 'disclaimer' }, DISCLAIMER),
+      ),
+    );
+    this.drawCrest(crest);
+  }
+
+  private drawCrest(c: HTMLCanvasElement): void {
+    const ctx = c.getContext('2d')!;
+    const units = PLAYABLE_REGIONS.map((r) => REGION_UNITS[r][Math.min(10, 4 + (r.length % 6))]);
+    units.forEach((u, i) => {
+      const img = new Image();
+      img.onload = () => ctx.drawImage(img, 10 + i * 57, 20 + (i % 2) * 18, 64, 64);
+      img.src = unitIcon(u, REGIONS[u.region].secondary, 64);
+    });
+  }
+
+  // ------------------------------------------------------------------ skirmish
+
+  skirmish(): void {
+    this.reset();
+    let mapId = MAPS[0].id;
+    const seats: SeatConfig[] = [];
+    const shuffled = [...PLAYABLE_REGIONS].sort(() => Math.random() - 0.5);
+    for (let i = 0; i < 8; i++) {
+      seats.push({
+        name: i === 0 ? 'Player 1' : `Rival ${i}`,
+        kind: i === 0 ? 'human' : i === 1 ? 'normal' : 'off',
+        regions: [0, 1, 2].map((j) => shuffled[(i * 3 + j) % shuffled.length]),
+      });
+    }
+    let vpTarget = MAPS[0].vpTarget;
+    let turnLimit = MAPS[0].turnLimit;
+
+    const mapsEl = h('div', { class: 'map-grid' });
+    const seatsEl = h('div', { class: 'seats' });
+    const optsEl = h('div', { class: 'options' });
+
+    const renderMaps = () => {
+      clear(mapsEl);
+      for (const m of MAPS) {
+        const preview = mapPreview(
+          createGame({ mapId: m.id, seed: 1, players: Array.from({ length: m.maxPlayers }, (_, i) => ({ name: `P${i}`, kind: 'ai' as const, regions: ['demacia' as PlayableRegionId] })) }),
+          5,
+        );
+        preview.className = 'map-preview';
+        mapsEl.append(
+          h(
+            'button',
+            {
+              type: 'button',
+              class: `map-card ${m.id === mapId ? 'selected' : ''}`,
+              'data-map': m.id,
+              onclick: () => {
+                mapId = m.id;
+                vpTarget = m.vpTarget;
+                turnLimit = m.turnLimit;
+                const active = seats.filter((s) => s.kind !== 'off').length;
+                if (active > m.maxPlayers) seats.forEach((s, i) => i >= m.maxPlayers && (s.kind = 'off'));
+                renderMaps();
+                renderSeats();
+                renderOpts();
+              },
+            },
+            preview,
+            h('b', {}, m.name),
+            h('span', { class: 'muted' }, `${m.maxPlayers} players · ${m.description}`),
+          ),
+        );
+      }
+    };
+
+    const renderSeats = () => {
+      clear(seatsEl);
+      const map = MAP_BY_ID[mapId];
+      for (let i = 0; i < map.maxPlayers; i++) {
+        const seat = seats[i];
+        const kindSel = h(
+          'select',
+          {
+            'data-testid': `seat-kind-${i}`,
+            onchange: (e: Event) => {
+              seat.kind = (e.target as HTMLSelectElement).value as Kind;
+              renderSeats();
+            },
+          },
+          (
+            [
+              ['human', 'Human'],
+              ['easy', 'AI · Easy'],
+              ['normal', 'AI · Normal'],
+              ['hard', 'AI · Hard'],
+              ...(i >= 2 ? [['off', 'Closed']] : []),
+            ] as [Kind, string][]
+          ).map(([v, l]) => h('option', { value: v, selected: seat.kind === v }, l)),
+        );
+        const regionSels = seat.regions.map((r, j) =>
+          h(
+            'select',
+            {
+              class: 'region-select',
+              disabled: seat.kind === 'off',
+              onchange: (e: Event) => {
+                const v = (e.target as HTMLSelectElement).value as PlayableRegionId;
+                const other = seat.regions.indexOf(v);
+                if (other >= 0 && other !== j) seat.regions[other] = seat.regions[j];
+                seat.regions[j] = v;
+                renderSeats();
+              },
+            },
+            PLAYABLE_REGIONS.map((pr) => h('option', { value: pr, selected: pr === r }, `${REGIONS[pr].glyph} ${REGIONS[pr].name}`)),
+          ),
+        );
+        seatsEl.append(
+          h(
+            'div',
+            { class: `seat ${seat.kind === 'off' ? 'off' : ''}` },
+            h('span', { class: 'dot', style: `background:${PLAYER_COLORS[i]}` }),
+            h('input', {
+              value: seat.name,
+              maxlength: 18,
+              disabled: seat.kind === 'off',
+              oninput: (e: Event) => (seat.name = (e.target as HTMLInputElement).value),
+            }),
+            kindSel,
+            h('span', { class: 'regions' }, regionSels, h('span', { class: 'plus-neutral', title: 'Everyone also has the Wilds (neutral monsters)' }, '+ Wilds')),
+            button('🎲', () => {
+              const pool = [...PLAYABLE_REGIONS].sort(() => Math.random() - 0.5);
+              seat.regions = pool.slice(0, 3);
+              renderSeats();
+            }, 'small', { title: 'Random regions', disabled: seat.kind === 'off' }),
+          ),
+        );
+      }
+      const rivals = MAJOR_RIVALS.map(([a, b]) => `${REGIONS[a].name} ↔ ${REGIONS[b].name}`).join(', ');
+      seatsEl.append(h('p', { class: 'muted small' }, `Rivalries: ${rivals}. Raising one lowers your allegiance with its rival. The Shadow Isles weaken every other allegiance slightly.`));
+    };
+
+    const renderOpts = () => {
+      clear(optsEl);
+      optsEl.append(
+        h('label', {}, 'VP target ', h('input', { type: 'number', min: 200, step: 100, value: vpTarget, oninput: (e: Event) => (vpTarget = Number((e.target as HTMLInputElement).value) || vpTarget) })),
+        h('label', {}, 'Turn limit ', h('input', { type: 'number', min: 5, max: 200, value: turnLimit, oninput: (e: Event) => (turnLimit = Number((e.target as HTMLInputElement).value) || turnLimit) })),
+      );
+    };
+
+    const start = () => {
+      const map = MAP_BY_ID[mapId];
+      const active = seats.slice(0, map.maxPlayers).filter((s) => s.kind !== 'off');
+      if (active.length < 2) return toast('At least two commanders are needed.');
+      for (const s of active) if (new Set(s.regions).size !== 3) return toast(`${s.name} must pick three different regions.`);
+      const players: PlayerSetup[] = active.map((s, i) => ({
+        name: s.name.trim() || `Player ${i + 1}`,
+        kind: s.kind === 'human' ? 'human' : 'ai',
+        aiLevel: s.kind === 'human' ? undefined : (s.kind as AiLevel),
+        regions: s.regions,
+        color: PLAYER_COLORS[seats.indexOf(s)],
+      }));
+      this.play(createGame({ mapId, players, vpTarget, turnLimit }));
+    };
+
+    renderMaps();
+    renderSeats();
+    renderOpts();
+    this.root.append(
+      h(
+        'div',
+        { class: 'screen setup-screen' },
+        h('div', { class: 'screen-head' }, button('← Back', () => this.title()), h('h1', {}, 'Skirmish')),
+        h('h2', {}, 'Battlefield'),
+        mapsEl,
+        h('h2', {}, 'Commanders'),
+        h('p', { class: 'muted small' }, 'Each commander picks three regions to recruit from. Players take turns in order; later players start with +25 VP per earlier player.'),
+        seatsEl,
+        h('h2', {}, 'Rules'),
+        optsEl,
+        h('div', { class: 'row end' }, button('Start Battle', start, 'primary big', { 'data-testid': 'start' })),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ play
+
+  play(state: GameState, mission?: Mission): void {
+    this.reset();
+    const host = h('div', { class: 'game-host' });
+    this.root.append(host);
+    this.game = new GameScreen(host, state, {
+      objectiveText: mission?.objectiveText,
+      onQuit: () => this.title(),
+      showRules: () => this.rulesModal(),
+      onGameOver: mission ? (s) => this.missionEnd(mission, s) : undefined,
+    });
+    (window as unknown as { aor: unknown }).aor = { game: this.game, app: this };
+  }
+
+  // ------------------------------------------------------------------ campaign
+
+  campaign(): void {
+    this.reset();
+    const progress = storage.campaign();
+    const list = h('div', { class: 'missions' });
+    MISSIONS.forEach((m, i) => {
+      const done = progress.completed.includes(m.id);
+      const unlocked = i === 0 || progress.completed.includes(MISSIONS[i - 1].id) || done;
+      const reg = REGIONS[m.region];
+      list.append(
+        h(
+          'button',
+          {
+            type: 'button',
+            class: `mission ${done ? 'done' : ''} ${unlocked ? '' : 'locked'}`,
+            'data-mission': m.id,
+            style: `--c:${reg.primary}`,
+            onclick: () => (unlocked ? this.briefing(m) : toast('Complete the previous mission first.')),
+          },
+          h('span', { class: 'mission-num' }, String(i + 1)),
+          h('span', { class: 'mission-body' }, h('b', {}, m.title), h('span', { class: 'muted' }, `${reg.glyph} ${reg.name} · ${m.objectiveText}`)),
+          h('span', { class: 'mission-state' }, done ? '✔' : unlocked ? '▶' : '🔒'),
+        ),
+      );
+    });
+    this.root.append(
+      h(
+        'div',
+        { class: 'screen campaign-screen' },
+        h('div', { class: 'screen-head' }, button('← Back', () => this.title()), h('h1', {}, CAMPAIGN_TITLE)),
+        h('p', { class: 'lore' }, CAMPAIGN_BLURB),
+        list,
+        h(
+          'div',
+          { class: 'row end' },
+          button('Reset progress', () => {
+            if (confirm('Reset all campaign progress?')) {
+              storage.resetCampaign();
+              this.campaign();
+            }
+          }, 'danger small'),
+        ),
+      ),
+    );
+  }
+
+  private briefing(m: Mission): void {
+    this.reset();
+    const reg = REGIONS[m.region];
+    const you = m.setup.players[0];
+    const foes = m.setup.players.slice(1);
+    const begin = () => {
+      const setup: GameSetup = { ...m.setup, campaignMissionId: m.id };
+      this.play(createGame(setup), m);
+    };
+    this.root.append(
+      h(
+        'div',
+        { class: 'screen briefing', style: `--c:${reg.primary}` },
+        h('div', { class: 'screen-head' }, button('← Campaign', () => this.campaign()), h('h1', {}, m.title)),
+        h('div', { class: 'region-banner' }, h('span', { class: 'glyph' }, reg.glyph), h('div', {}, h('b', {}, reg.name), h('div', { class: 'muted' }, reg.motto))),
+        m.intro.map((p) => h('p', { class: 'lore' }, p)),
+        h('div', { class: 'objective-box' }, h('b', {}, 'Objective: '), m.objectiveText, m.setup.turnLimit ? h('span', { class: 'muted' }, ` (within ${m.setup.turnLimit} rounds)`) : null),
+        h(
+          'div',
+          { class: 'forces' },
+          h('div', {}, h('h3', {}, 'Your allegiances'), you.regions.map((r) => h('div', { style: `color:${REGIONS[r].primary}` }, `${REGIONS[r].glyph} ${REGIONS[r].name}`))),
+          h(
+            'div',
+            {},
+            h('h3', {}, 'Forces in the field'),
+            foes.map((f, i) => h('div', {}, h('span', { class: 'dot', style: `background:${PLAYER_COLORS[i + 1]}` }), ` ${f.name}`, (f.team ?? i + 1) === 0 ? ' (ally)' : '')),
+          ),
+        ),
+        h('div', { class: 'row end' }, button('Begin Mission', begin, 'primary big', { 'data-testid': 'begin-mission' })),
+      ),
+    );
+  }
+
+  private missionEnd(m: Mission, s: GameState): boolean {
+    const won = s.winners.some((w) => s.players[w].team === 0);
+    if (won) storage.completeMission(m.id);
+    const idx = MISSIONS.indexOf(m);
+    const next = MISSIONS[idx + 1];
+    let close = () => {};
+    const box = h(
+      'div',
+      { class: 'gameover', 'data-testid': 'gameover' },
+      h('h2', {}, won ? 'Mission Complete' : 'Mission Failed'),
+      h('p', { class: 'muted' }, s.winReason),
+      won ? h('p', { class: 'lore' }, m.outro) : h('p', {}, 'Regroup and try again, Warlord.'),
+      won && !next ? h('p', { class: 'lore' }, 'The World Rune shard is safe, and Runeterra endures. The Rune Wars Reborn are over. For now.') : null,
+      h(
+        'div',
+        { class: 'row' },
+        button('View battlefield', () => close()),
+        won && next ? button('Next mission', () => this.briefing(MISSION_BY_ID[next.id]), 'primary') : null,
+        !won ? button('Retry', () => this.briefing(m), 'primary') : null,
+        button('Campaign', () => this.campaign()),
+      ),
+    );
+    close = modal(box);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ codex
+
+  codex(tab: RegionId | 'abilities' | 'terrain' = 'demacia'): void {
+    this.reset();
+    const tabs: [RegionId | 'abilities' | 'terrain', string][] = [
+      ...PLAYABLE_REGIONS.map((r) => [r, `${REGIONS[r].glyph} ${REGIONS[r].name}`] as [RegionId, string]),
+      ['neutral', `${REGIONS.neutral.glyph} The Wilds`],
+      ['abilities', 'Abilities'],
+      ['terrain', 'Terrain'],
+    ];
+    const body = h('div', { class: 'codex-body' });
+    if (tab === 'abilities') {
+      body.append(h('h2', {}, 'Abilities'));
+      for (const info of Object.values(ABILITY_INFO)) body.append(h('div', { class: 'codex-row' }, h('b', {}, info.name), h('span', {}, info.text)));
+    } else if (tab === 'terrain') {
+      body.append(h('h2', {}, 'Terrain'));
+      const table = h('table', { class: 'terrain-table' }, h('tr', {}, h('th', {}, 'Terrain'), h('th', {}, 'Cover'), h('th', {}, 'Foot'), h('th', {}, 'Mounted'), h('th', {}, 'Amphibious'), h('th', {}, 'Burrow'), h('th', {}, 'Flying'), h('th', {}, '')));
+      const c = (n: number) => (n === Infinity ? '—' : String(n));
+      for (const t of Object.values(TERRAIN)) {
+        table.append(h('tr', {}, h('td', {}, h('b', {}, t.name)), h('td', {}, '★'.repeat(t.defense) || '–'), h('td', {}, c(t.cost.foot)), h('td', {}, c(t.cost.mounted)), h('td', {}, c(t.cost.amphibious)), h('td', {}, c(t.cost.burrow)), h('td', {}, c(t.cost.flying)), h('td', { class: 'muted' }, t.description)));
+      }
+      body.append(table, h('p', { class: 'muted' }, 'Structures give +1 cover. Flying units never benefit from cover.'));
+    } else {
+      const reg = REGIONS[tab];
+      body.append(
+        h('div', { class: 'region-banner', style: `--c:${reg.primary}` }, h('span', { class: 'glyph' }, reg.glyph), h('div', {}, h('h2', {}, reg.name), h('i', {}, reg.motto))),
+        h('p', { class: 'lore' }, reg.lore),
+      );
+      const units = tab === 'neutral' ? [WARLORD, ...REGION_UNITS.neutral] : REGION_UNITS[tab];
+      const grid = h('div', { class: 'codex-units' });
+      for (const u of units) {
+        grid.append(
+          h(
+            'div',
+            { class: 'codex-unit' },
+            h('img', { src: unitIcon(u, reg.secondary, 72), width: 72, height: 72, alt: '' }),
+            h(
+              'div',
+              {},
+              h('div', { class: 'unit-name' }, u.name, h('small', { class: 'muted' }, u.tier ? ` · tier ${u.tier}` : ' · commander')),
+              h('div', { class: 'stats' }, h('span', {}, `◆ ${u.cost}`), h('span', {}, `⚔ ${u.attack}`), h('span', {}, `⛨ ${u.defense}`), h('span', {}, `➶ ${u.move} ${u.moveType}`), h('span', {}, `◎ ${u.maxRange > 1 ? `${u.minRange}–${u.maxRange}` : 1}`)),
+              u.abilities.length ? h('div', { class: 'abilities' }, u.abilities.map((a) => h('span', { class: 'ability', title: ABILITY_INFO[a].text }, ABILITY_INFO[a].name))) : null,
+              h('p', { class: 'muted small' }, u.lore),
+            ),
+          ),
+        );
+      }
+      body.append(grid);
+      if (tab === 'neutral') body.append(h('p', { class: 'muted' }, 'Wild units can be summoned by anyone. Each needs your highest allegiance to reach its tier.'));
+    }
+    this.root.append(
+      h(
+        'div',
+        { class: 'screen codex-screen' },
+        h('div', { class: 'screen-head' }, button('← Back', () => this.title()), h('h1', {}, 'Codex')),
+        h('div', { class: 'codex' }, h('nav', { class: 'codex-tabs' }, tabs.map(([id, label]) => button(label, () => this.codex(id), id === tab ? 'active' : ''))), body),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------ rules
+
+  private rulesContent(): HTMLElement {
+    return h(
+      'div',
+      { class: 'rules' },
+      h('h2', {}, 'How to Play'),
+      h('p', {}, 'Armies of Runeterra is a turn-based strategy game for 2 to 8 commanders. Claim structures, summon armies from the eleven nations of Runeterra, and win the war.'),
+      h('h3', {}, 'Winning'),
+      h('ul', {}, h('li', {}, 'Defeat every rival: a commander with no units and no Nexus is eliminated.'), h('li', {}, 'Reach the victory point (VP) target.'), h('li', {}, 'Or have the most VP when the turn limit is reached.')),
+      h('h3', {}, 'Your turn'),
+      h(
+        'ol',
+        {},
+        h('li', {}, 'At the start of your turn you gain mana and VP from every structure you own: Nexus +20 mana / +50 VP, Village +10 / +25, Hexgate +15 / +75. Income is halved while an enemy unit stands on the structure.'),
+        h('li', {}, 'Each unit may move and then act once: attack, mend, capture or wait. Click a unit, click a blue tile, then choose an action. Click a red enemy to move and attack in one go.'),
+        h('li', {}, 'Summon new units on or next to a Nexus you own. Summoned units act next turn.'),
+        h('li', {}, 'Press End Turn (E) when you are done.'),
+      ),
+      h('h3', {}, 'The Warlord'),
+      h('p', {}, 'Only your Warlord can capture structures. If it falls, you can summon a new one at a Nexus for 40 mana.'),
+      h('h3', {}, 'Allegiance'),
+      h('p', {}, 'You recruit from three regions plus the Wilds. Each region starts at allegiance 2, so you can summon its tier 1 and 2 units. Summon a unit of your current allegiance tier to raise it, unlocking the next unit. Wild units need your best allegiance to reach their tier. Rival regions (Demacia–Noxus, Ionia–Noxus, Piltover–Zaun, Shurima–Icathia) lose allegiance when you favour their enemy, and favouring the Shadow Isles weakens all your other allegiances a little.'),
+      h('h3', {}, 'Combat'),
+      h('p', {}, 'Every unit has 10 HP. Damage depends on attack, the defender’s defense and cover from terrain, and the attacker’s remaining HP. Wounded units hit softer. If the defender survives and the attacker is within its range, it strikes back. Hover an enemy while a unit is selected to see a forecast.'),
+      h('h3', {}, 'Special terrain'),
+      h('p', {}, 'Hexgates teleport your units between Hexgates you own. Black Mist gives Shadow Isles units extra cover. Chem Sludge poisons any non-Zaunite ground unit that ends its turn there. Units heal 2 HP per turn on your own structures.'),
+      h('h3', {}, 'Controls'),
+      h(
+        'ul',
+        {},
+        h('li', {}, 'SPACE: select the next unit that hasn’t acted. ENTER: point out idle units.'),
+        h('li', {}, 'E: end turn. S: summon. W: wait. C: capture. Esc or right-click: cancel.'),
+        h('li', {}, 'Arrow keys or drag: pan the map. Mouse wheel or +/-: zoom. F: fit map.'),
+      ),
+      h('p', { class: 'disclaimer' }, DISCLAIMER),
+    );
+  }
+
+  rules(): void {
+    this.reset();
+    this.root.append(h('div', { class: 'screen rules-screen' }, h('div', { class: 'screen-head' }, button('← Back', () => this.title())), this.rulesContent()));
+  }
+
+  private rulesModal(): void {
+    let close = () => {};
+    close = modal(h('div', { class: 'rules-modal' }, this.rulesContent(), h('div', { class: 'row end' }, button('Close', () => close(), 'primary'))), { dismissable: true });
+  }
+}

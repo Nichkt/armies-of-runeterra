@@ -1,0 +1,21 @@
+{
+  "name": "armies-of-runeterra",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A fan-made, turn-based strategy game inspired by FunOrb's Armies of Gielinor, re-themed with Runeterra lore.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4174 --strictPort",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
