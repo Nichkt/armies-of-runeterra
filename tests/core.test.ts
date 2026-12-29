@@ -3,7 +3,8 @@ import { applyCommand, createGame, deserialize, gainAllegiance, serialize } from
 import { previewAttack, strikeDamage } from '../src/core/combat';
 import { reachable } from '../src/core/pathfinding';
 import { allegianceLevel, idx, incomeFor, structureAt, summonOptions } from '../src/core/queries';
-import type { GameState, Unit } from '../src/core/types';
+import type { GameState, PlayableRegionId, Unit } from '../src/core/types';
+import { MAPS } from '../src/data/maps';
 import { getDef, REGION_UNITS, WARLORD } from '../src/data/units';
 
 function duel(): GameState {
@@ -33,9 +34,26 @@ describe('setup', () => {
   it('gives each player a Warlord and later players starting VP', () => {
     const s = duel();
     expect(s.units.filter((u) => u.defId === WARLORD.id)).toHaveLength(2);
-    expect(s.players[0].vp).toBe(0);
+    // Player 0's turn has begun, so its starting Nexus has already scored 50 VP.
+    expect(s.players[0].vp).toBe(50);
     expect(s.players[1].vp).toBe(25);
     expect(s.current).toBe(0);
+  });
+
+  it('gives every player the Nexus beside their start on every map', () => {
+    for (const m of MAPS) {
+      const s = createGame({
+        mapId: m.id,
+        seed: 1,
+        players: Array.from({ length: m.maxPlayers }, (_, i) => ({ name: `P${i}`, kind: 'ai' as const, regions: ['demacia', 'noxus', 'ionia'] as PlayableRegionId[] })),
+      });
+      for (const p of s.players) {
+        const warlord = s.units.find((u) => u.owner === p.id)!;
+        const nexus = s.structures.find((st) => st.kind === 'nexus' && st.owner === p.id);
+        expect(nexus, `${m.id} player ${p.id}`).toBeDefined();
+        expect(Math.abs(nexus!.x - warlord.x) + Math.abs(nexus!.y - warlord.y)).toBeLessThanOrEqual(6);
+      }
+    }
   });
 });
 
@@ -185,6 +203,7 @@ describe('turns and victory', () => {
     expect(s.current).toBe(0);
     expect(s.round).toBe(2);
     s.vpTarget = 100;
+    for (const st of s.structures) st.owner = null;
     s.structures[0].owner = 0;
     s.players[0].vp = 99;
     applyCommand(s, { type: 'endTurn' });

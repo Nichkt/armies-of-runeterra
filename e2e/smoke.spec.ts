@@ -36,7 +36,7 @@ test('skirmish: act with the Warlord, summon at a Nexus, end turn, AI plays', as
   await page.getByTestId('skirmish').click();
   await page.getByTestId('start').click();
   await expect(page.getByTestId('board')).toBeVisible();
-  await expect(page.getByTestId('mana')).toContainText('40');
+  await expect(page.getByTestId('mana')).toContainText('60');
 
   // Select the Warlord and act in place.
   let s = await game(page);
@@ -47,11 +47,10 @@ test('skirmish: act with the Warlord, summon at a Nexus, end turn, AI plays', as
   await page.getByTestId('wait').click();
   await expect.poll(async () => (await game(page)).units.find((u) => u.id === warlord.id)!.acted).toBe(true);
 
-  // Grant a Nexus so the summon flow can be exercised on turn one.
+  // Every player starts owning their nearest Nexus; top up mana to summon on turn one.
+  expect((await game(page)).structures.some((x) => x.kind === 'nexus' && x.owner === 0)).toBe(true);
   await page.evaluate(() => {
-    const st = (window as unknown as { aor: { game: DebugGame } }).aor.game.gameState;
-    st.structures.find((x) => x.kind === 'nexus')!.owner = 0;
-    st.players[0].mana = 100;
+    (window as unknown as { aor: { game: DebugGame } }).aor.game.gameState.players[0].mana = 100;
   });
   await page.getByTestId('summon').click();
   await expect(page.getByTestId('summon-panel')).toBeVisible();

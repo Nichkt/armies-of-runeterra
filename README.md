@@ -24,6 +24,7 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 ## Rules in brief
 
 - **Turn:** collect mana from your structures (halved if an enemy unit stands on one), then move and act with each unit, summon units at your Nexuses, and end your turn.
+- **Start:** every player begins with their Warlord and owns the closest Nexus within 6 tiles, so they can summon from turn one.
 - **Capturing:** only the Warlord can capture structures. If your Warlord falls, you can summon a new one.
 - **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other.
 - **Combat:** damage depends on attack against defense, the attacker's remaining HP, and terrain cover. Defenders strike back if they're in range. Abilities include Flying, Ranged, Magic, Stealth, Undying, Spell Shield, Splash, Lifesteal, Mend, Charge and First Strike.
@@ -51,13 +52,13 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 src/core     pure, serializable game logic (state, pathfinding, combat, economy, victory)
 src/data     regions, units, terrain, maps, campaign missions
 src/ai       heuristic AI (easy / normal / hard)
-src/render   canvas renderer, procedural terrain and unit sprites, animations
+src/render   isometric canvas renderer (iso.ts, terrain.ts, renderer.ts) and shaded unit models (models/*, sprites.ts)
 src/ui       screens, HUD, dialogs, local storage
 tests/       vitest unit tests
 e2e/         Playwright smoke tests
 ```
 
-All art is drawn procedurally in code, and the game uses no Riot Games assets.
+The graphics follow *Armies of Gielinor*'s look: a raised isometric board floating over a starfield, with a carved stone rim, plus cell-shaded unit and building models with team rings. Every model is redesigned for Runeterra: Demacian knights in silver and blue, Noxian legionnaires, Piltover hextech golems, Zaunite chem-tanks, Shurima's sun colossi, Freljord drakes and Baron Nashor. All art is drawn procedurally in code, and the game uses no Riot Games assets.
 
 ## Disclaimer
 

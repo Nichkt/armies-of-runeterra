@@ -29,6 +29,8 @@ export const STARTING_MANA = 40;
 export const HEAL_ON_STRUCTURE = 2;
 export const REGEN = 2;
 export const MEND = 3;
+/** A commander starts owning a free Nexus within this many tiles of its start. */
+export const START_NEXUS_RANGE = 6;
 
 export interface PlayerSetup {
   name: string;
@@ -58,7 +60,7 @@ export interface GameSetup {
   noWarlord?: number[];
   /** Units placed on free tiles nearest each player's start (campaign). */
   armies?: { owner: number; defIds: string[]; boss?: string }[];
-  /** Players who begin already holding the Nexus nearest their start. */
+  /** Players who begin holding the Nexus nearest their start, however far. Every player with a Warlord already gets a nearby one. */
   startWithNexus?: number[];
   theme?: MapTheme;
 }
@@ -123,9 +125,17 @@ export function createGame(setup: GameSetup): GameState {
     const unit = spawn(state, u.owner, u.defId, u, false);
     if (u.boss) unit.boss = true;
   }
-  for (const owner of setup.startWithNexus ?? []) {
+  // Every commander begins holding the Nexus beside its starting position.
+  const nexusOwners = new Set(setup.startWithNexus ?? []);
+  setup.players.forEach((_, i) => {
+    if (!setup.noWarlord?.includes(i)) nexusOwners.add(i);
+  });
+  for (const owner of [...nexusOwners].sort((a, b) => a - b)) {
+    if (state.structures.some((s) => s.kind === 'nexus' && s.owner === owner)) continue;
     const start = parsed.starts[map.startOrder[owner]];
-    const free = state.structures.filter((s) => s.kind === 'nexus' && s.owner === null);
+    if (!start) continue;
+    const explicit = setup.startWithNexus?.includes(owner) ?? false;
+    const free = state.structures.filter((s) => s.kind === 'nexus' && s.owner === null && (explicit || dist(s, start) <= START_NEXUS_RANGE));
     if (!free.length) continue;
     free.reduce((a, b) => (dist(b, start) < dist(a, start) ? b : a)).owner = owner;
   }
