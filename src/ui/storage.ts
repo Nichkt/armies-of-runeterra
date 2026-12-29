@@ -17,6 +17,8 @@ export interface Settings {
   sound: boolean;
   /** Announcer voice (speech synthesis) for banners. */
   voice: boolean;
+  /** Chosen announcer voice name ('' = best available). */
+  voiceName: string;
   /** Ambient weather particles. */
   weather: boolean;
   /** Cosmetic day/night cycle. */
@@ -79,7 +81,7 @@ export const storage = {
   },
   resetCampaign: () => write(CAMPAIGN, null),
   settings(): Settings {
-    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, sound: true, voice: true, weather: true, dayNight: true, followAI: true, tutorialDone: false };
+    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, sound: true, voice: true, voiceName: '', weather: true, dayNight: true, followAI: true, tutorialDone: false };
     try {
       return { ...d, ...JSON.parse(read(SETTINGS) ?? '{}') };
     } catch {

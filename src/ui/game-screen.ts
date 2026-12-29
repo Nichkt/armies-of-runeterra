@@ -110,7 +110,7 @@ export class GameScreen {
     this.root = root;
     this.state = state;
     this.hooks = hooks;
-    audio.configure(this.settings.sound, this.settings.voice);
+    audio.configure(this.settings.sound, this.settings.voice, this.settings.voiceName);
     this.build();
     window.addEventListener('keydown', this.keyHandler);
     this.initViewer();
@@ -1510,7 +1510,7 @@ export class GameScreen {
         }),
         ` ${label}`,
       );
-    const applyAudio = () => audio.configure(this.settings.sound, this.settings.voice);
+    const applyAudio = () => audio.configure(this.settings.sound, this.settings.voice, this.settings.voiceName);
     const box = h(
       'div',
       { class: 'menu' },
@@ -1535,6 +1535,7 @@ export class GameScreen {
       toggle('followAI', 'Camera follows enemy moves', () => undefined),
       toggle('sound', 'Sound effects', applyAudio),
       toggle('voice', 'Announcer voice', applyAudio),
+      this.voicePicker(),
       toggle('weather', 'Weather effects', () => (this.renderer.showWeather = this.settings.weather)),
       toggle('dayNight', 'Day / night cycle', () => (this.renderer.showDayNight = this.settings.dayNight)),
       button('Quit to title', () => {
@@ -1544,6 +1545,27 @@ export class GameScreen {
       }, 'danger'),
     );
     close = modal(box, { dismissable: true });
+  }
+
+  /** Announcer voice dropdown (natural-sounding voices listed first) with a preview button. */
+  private voicePicker(): HTMLElement {
+    const sel = h('select', { 'data-testid': 'voice-select' }) as HTMLSelectElement;
+    const fill = () => {
+      const list = audio.voices();
+      sel.replaceChildren(h('option', { value: '' }, 'Best available'), ...list.map((v) => h('option', { value: v.name }, v.name)));
+      sel.value = list.some((v) => v.name === this.settings.voiceName) ? this.settings.voiceName : '';
+    };
+    fill();
+    // Chrome loads its voice list asynchronously.
+    window.speechSynthesis?.addEventListener('voiceschanged', fill, { once: true });
+    sel.addEventListener('change', () => {
+      this.settings.voiceName = sel.value;
+      storage.saveSettings(this.settings);
+      audio.configure(this.settings.sound, this.settings.voice, this.settings.voiceName);
+      audio.say('First blood!', true);
+    });
+    const test = button('Test', () => audio.say('An enemy has been slain.', true));
+    return h('label', { class: 'setting' }, 'Voice ', sel, ' ', test);
   }
 
   // ------------------------------------------------------------------ keyboard

@@ -161,11 +161,43 @@ const RECIPES: Record<Sfx, () => void> = {
   defeat: () => [392, 330, 262, 196].forEach((f, i) => tone('sawtooth', f, f * 0.98, 0.5, 0.15, i * 0.2)),
 };
 
+let preferredVoice = '';
+
+/** Rank voices so neural/"Natural" ones win over the old robotic SAPI/eSpeak voices. */
+function voiceScore(v: SpeechSynthesisVoice): number {
+  const n = v.name.toLowerCase();
+  let s = 0;
+  if (/natural|neural|online|premium|enhanced|wavenet/.test(n)) s += 100;
+  if (/^google/.test(n)) s += 60;
+  if (/samantha|daniel|karen|moira|serena|arthur|alex/.test(n)) s += 40;
+  if (/espeak|robot|zira|desktop/.test(n)) s -= 50;
+  if (/en-(gb|us)/i.test(v.lang)) s += 10;
+  if (/guy|ryan|christopher|eric|davis|andrew|brian|thomas|daniel|male/.test(n)) s += 5;
+  if (!v.localService) s += 3;
+  return s;
+}
+
+/** Turn a shouty banner ("TURRET DEMOLISHED!") into a sentence a voice reads with natural stress. */
+function phrase(text: string): string {
+  const t = text.replace(/\s+/g, ' ').trim().toLowerCase();
+  const out = t.replace(/(^|[.!?]\s+)([a-z])/g, (_m, p: string, c: string) => p + c.toUpperCase());
+  return /[.!?]$/.test(out) ? out : out + '.';
+}
+
 export const audio = {
-  configure(sound: boolean, voice: boolean): void {
+  configure(sound: boolean, voice: boolean, voiceName = ''): void {
     soundOn = sound;
     voiceOn = voice;
+    preferredVoice = voiceName;
     if (!voice) window.speechSynthesis?.cancel();
+  },
+  /** English voices, most natural-sounding first. */
+  voices(): SpeechSynthesisVoice[] {
+    if (!('speechSynthesis' in window)) return [];
+    return window.speechSynthesis
+      .getVoices()
+      .filter((v) => v.lang.toLowerCase().startsWith('en'))
+      .sort((a, b) => voiceScore(b) - voiceScore(a));
   },
   play(name: Sfx): void {
     if (!soundOn) return;
@@ -181,18 +213,22 @@ export const audio = {
     }
   },
   /** The announcer reads a banner aloud ("First blood!"). */
-  say(text: string): void {
-    if (!voiceOn || !('speechSynthesis' in window)) return;
+  say(text: string, force = false): void {
+    if ((!voiceOn && !force) || !('speechSynthesis' in window)) return;
     try {
       const synth = window.speechSynthesis;
       if (synth.pending) synth.cancel();
-      const u = new SpeechSynthesisUtterance(text.charAt(0) + text.slice(1).toLowerCase());
-      u.rate = 1.02;
-      u.pitch = 0.6;
-      u.volume = 0.9;
-      const voices = synth.getVoices();
-      const v = voices.find((x) => /en-(GB|US)/i.test(x.lang) && /male|david|daniel|george|guy/i.test(x.name)) ?? voices.find((x) => x.lang.startsWith('en'));
-      if (v) u.voice = v;
+      const u = new SpeechSynthesisUtterance(phrase(text));
+      // Natural pitch and pacing: heavy pitch-shifting is what made it sound robotic.
+      u.rate = 0.98;
+      u.pitch = 1;
+      u.volume = 0.95;
+      const list = audio.voices();
+      const v = list.find((x) => x.name === preferredVoice) ?? list[0];
+      if (v) {
+        u.voice = v;
+        u.lang = v.lang;
+      }
       synth.speak(u);
     } catch {
       /* speech is best-effort */
