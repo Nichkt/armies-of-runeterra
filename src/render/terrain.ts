@@ -788,8 +788,8 @@ export interface BoardLayer {
 }
 
 /** Renders the static isometric board: frame, painted ground and props. */
-export function buildBoard(state: GameState, rot = 0): BoardLayer {
-  const board = new Board(state.width, state.height, rot);
+export function buildBoard(state: GameState, rot = 0, tilt?: number): BoardLayer {
+  const board = new Board(state.width, state.height, rot, tilt);
   const th = THEMES[state.theme];
   const c = document.createElement('canvas');
   c.width = board.pixelW;

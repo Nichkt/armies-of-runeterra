@@ -204,6 +204,8 @@ export interface Player {
   baron?: number;
   /** Fog of war: tiles this summoner has ever seen (1 = explored), row-major. */
   explored?: number[];
+  /** The summoner muted the unspent-gold end-turn warning for the rest of this game. */
+  muteGoldWarning?: boolean;
 }
 
 export interface JungleCamp {

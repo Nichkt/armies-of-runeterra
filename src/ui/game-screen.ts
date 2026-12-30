@@ -37,6 +37,7 @@ import { REGION_PASSIVES, REGIONS } from '../data/regions';
 import { TERRAIN } from '../data/terrain';
 import { ABILITY_INFO, getDef } from '../data/units';
 import { attackLook, type AttackStyle } from '../render/attack-fx';
+import { TW } from '../render/iso';
 import { emptyHighlights, Renderer } from '../render/renderer';
 import { unitIcon } from '../render/sprites';
 import { mapPreview } from '../render/terrain';
@@ -89,7 +90,22 @@ export class GameScreen {
   private skipped = new Set<number>();
   private destroyed = false;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
-  private drag: { x: number; y: number; camX: number; camY: number; moved: boolean } | null = null;
+  private drag: { x: number; y: number; camX: number; camY: number; moved: boolean; tilt: number; mode: 'pan' | 'tilt'; multi: boolean; touch: boolean } | null = null;
+  /** Active pointers on the board (touch fingers or the mouse). */
+  private pointers = new Map<number, { x: number; y: number }>();
+  /** Two-finger gesture: pinch (zoom + pan) or a vertical swipe (tilt), decided once the fingers move. */
+  private gesture: { dist0: number; mx0: number; my0: number; dist: number; mx: number; my: number; mode: 'pinch' | 'tilt' | null } | null = null;
+  /** Right-drag tilted the camera, so the following contextmenu is not a command. */
+  private suppressContext = false;
+  /** Touch: an attack target tapped once (shows the forecast); a second tap confirms. */
+  private tapArmed = -1;
+  /** Touch-first UI: taps instead of clicks, no keyboard hints. */
+  private touchUI = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  private compactMq = window.matchMedia?.('(max-width: 900px), (max-height: 520px)');
+  private gameEl!: HTMLElement;
+  private tiltEl!: HTMLElement;
+  private infoBtn!: HTMLButtonElement;
+  private menuBtn!: HTMLButtonElement;
   private settings = storage.settings();
   private gameOverShown = false;
   private pendingEndTurn = false;
@@ -171,9 +187,13 @@ export class GameScreen {
       button('\u27F2', () => this.rotateView(-1), '', { title: 'Rotate board left ([ or Q)', 'aria-label': 'Rotate board left', 'data-testid': 'rotate-left' }),
       compass,
       button('\u27F3', () => this.rotateView(1), '', { title: 'Rotate board right (])', 'aria-label': 'Rotate board right', 'data-testid': 'rotate-right' }),
-      button('+', () => zoomBy(1.15), '', { title: 'Zoom in', 'aria-label': 'Zoom in' }),
-      button('\u2212', () => zoomBy(1 / 1.15), '', { title: 'Zoom out', 'aria-label': 'Zoom out' }),
-      button('\u2302', () => this.renderer.fit(), '', { title: 'Re-centre map (Home)', 'aria-label': 'Re-centre map' }),
+      button('+', () => zoomBy(1.15), 'zoom-btn', { title: 'Zoom in (or pinch)', 'aria-label': 'Zoom in' }),
+      button('\u2212', () => zoomBy(1 / 1.15), 'zoom-btn', { title: 'Zoom out (or pinch)', 'aria-label': 'Zoom out' }),
+      button('\u2302', () => this.renderer.fit(), '', { title: 'Show the whole map (Home)', 'aria-label': 'Show the whole map' }),
+      button('\u25E2', () => this.tiltView(-0.07), 'tilt-btn', { title: 'Lower the camera (Page Down, right-drag, or two-finger swipe)', 'aria-label': 'Lower camera', 'data-testid': 'tilt-down' }),
+      (this.tiltEl = h('span', { class: 'compass tilt-read', title: 'Camera angle', 'data-testid': 'tilt' })),
+      button('\u25E5', () => this.tiltView(0.07), 'tilt-btn', { title: 'Raise the camera toward top-down (Page Up)', 'aria-label': 'Raise camera', 'data-testid': 'tilt-up' }),
+      button('\uD83D\uDDFA', () => this.minimap.parentElement?.classList.toggle('collapsed'), 'map-toggle', { title: 'Show or hide the minimap (M)', 'aria-label': 'Toggle minimap', 'data-testid': 'minimap-toggle' }),
     );
     this.compassEl = compass;
     const shopBtn = button('Shop (B)', () => this.openShop(), '', { 'data-testid': 'shop', title: 'Buy items for your champion (at your Nexus, or while it is dead)' });
@@ -183,37 +203,50 @@ export class GameScreen {
     this.minimap = h('canvas', { class: 'minimap', 'data-testid': 'minimap', title: 'Minimap: click to jump there' }) as HTMLCanvasElement;
     this.minimap.addEventListener('click', (e) => this.onMinimapClick(e));
     this.splashEl = h('div', { class: 'ult-splash', 'aria-hidden': 'true' });
+    const infoBtn = button('\u24D8 Info', () => this.toggleSheet(), 'info-toggle', { 'data-testid': 'info-toggle', title: 'Unit, mastery and match details' });
+    const menuBtn = button('Menu', () => this.openMenu(), '', { 'data-testid': 'menu' });
+    this.infoBtn = infoBtn;
+    this.menuBtn = menuBtn;
+    const sheetClose = button('\u2715', () => this.toggleSheet(false), 'sheet-close', { 'aria-label': 'Close details' });
     const screen = h(
       'div',
-      { class: 'game' },
-      h('header', { class: 'topbar' }, top, h('div', { class: 'top-buttons' }, undoBtn, readyBtn, shopBtn, summonBtn, endBtn, button('Menu', () => this.openMenu(), '', { 'data-testid': 'menu' }))),
-      h('div', { class: 'game-main' }, h('div', { class: 'board' }, canvas, this.splashEl, this.bannerEl, view, actions, h('div', { class: 'minimap-wrap' }, this.minimap)), h('aside', { class: 'side' }, info, allegiance, players, log)),
+      { class: `game${this.touchUI ? ' touch' : ''}` },
+      h('header', { class: 'topbar' }, top, h('div', { class: 'top-buttons' }, undoBtn, readyBtn, shopBtn, summonBtn, infoBtn, endBtn, menuBtn)),
+      h('div', { class: 'game-main' }, h('div', { class: 'board' }, canvas, this.splashEl, this.bannerEl, view, actions, h('div', { class: `minimap-wrap${this.compact ? ' collapsed' : ''}` }, this.minimap)), h('aside', { class: 'side' }, sheetClose, info, allegiance, players, log)),
     );
+    this.gameEl = screen;
     this.root.append(screen);
+    this.compactMq?.addEventListener?.('change', () => this.refresh());
     this.els = { top, info, allegiance, players, log, actions, endBtn, summonBtn, readyBtn };
     this.renderer = new Renderer(canvas, this.state);
     this.renderer.speed = this.settings.animSpeed;
     this.renderer.showWeather = this.settings.weather;
     this.renderer.showDayNight = this.settings.dayNight;
     this.renderer.onEvent = (e) => this.onRenderEvent(e);
+    if (this.settings.tilt && this.settings.tilt !== this.renderer.tilt) this.renderer.setTilt(this.settings.tilt, undefined, undefined, true);
     if (this.settings.rotation) this.renderer.rotate(this.settings.rotation);
     this.updateCompass();
 
-    canvas.addEventListener('mousemove', (e) => this.onMouseMove(e));
-    canvas.addEventListener('mouseleave', () => {
-      this.renderer.hover = null;
-      this.drag = null;
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('pointerdown', (e) => this.onPointerDown(e));
+    canvas.addEventListener('pointermove', (e) => this.onPointerMove(e));
+    canvas.addEventListener('pointerup', (e) => this.onPointerUp(e));
+    canvas.addEventListener('pointercancel', (e) => {
+      this.pointers.delete(e.pointerId);
+      if (!this.pointers.size) {
+        this.gesture = null;
+        this.drag = null;
+      }
     });
-    canvas.addEventListener('mousedown', (e) => {
-      if (e.button === 0 || e.button === 1) this.drag = { x: e.clientX, y: e.clientY, camX: this.renderer.camX, camY: this.renderer.camY, moved: false };
-    });
-    canvas.addEventListener('mouseup', (e) => {
-      const d = this.drag;
-      this.drag = null;
-      if (e.button === 0 && (!d || !d.moved)) this.onClick(e);
+    canvas.addEventListener('pointerleave', (e) => {
+      if (e.pointerType === 'mouse' && !this.drag) this.renderer.hover = null;
     });
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
+      if (this.suppressContext) {
+        this.suppressContext = false;
+        return;
+      }
       const t = this.renderer.tileAt(e.clientX, e.clientY);
       if (t && this.rightClickCommand(t)) return;
       if (this.mode.kind === 'selected' || this.mode.kind === 'inspect') this.setMode({ kind: 'idle' });
@@ -256,13 +289,20 @@ export class GameScreen {
     this.undoBtn.hidden = !human;
     this.els.endBtn.disabled = !human || s.status !== 'playing';
     const waiting = human ? this.readyUnits().length : 0;
-    this.els.endBtn.textContent = waiting ? `Next unit \u25B8 (${waiting})` : 'End Turn (E)';
+    const compact = this.compact;
+    this.gameEl.classList.toggle('compact', compact);
+    this.els.endBtn.textContent = waiting ? (compact ? `Next unit \u25B8\n${waiting} waiting` : `Next unit \u25B8 (${waiting})`) : compact ? 'End\nTurn' : 'End Turn (E)';
+    this.els.summonBtn.textContent = compact ? '\u2726\nSummon' : 'Summon (S)';
+    this.shopBtn.textContent = compact ? '\uD83D\uDED2\nShop' : 'Shop (B)';
+    this.undoBtn.textContent = compact ? '\u21B6\nUndo' : '\u21B6 Undo';
+    this.infoBtn.textContent = '\u24D8\nInfo';
+    this.menuBtn.textContent = compact ? '\u2630\nMenu' : 'Menu';
     this.els.endBtn.title = waiting ? `${waiting} unit${waiting > 1 ? 's need' : ' needs'} orders. Click to select the next one, or press E to end the turn anyway.` : 'All units have orders. End your turn.';
     this.els.endBtn.classList.toggle('ready-to-end', human && !waiting && s.status === 'playing');
     this.els.summonBtn.disabled = !human || s.status !== 'playing';
     const ready = human ? this.readyUnits().length : 0;
     this.els.readyBtn.disabled = !human || s.status !== 'playing';
-    this.els.readyBtn.textContent = `Ready units: ${ready}`;
+    this.els.readyBtn.textContent = compact ? `\u25C9\nReady ${ready}` : `Ready units: ${ready}`;
     this.els.readyBtn.classList.toggle('on', this.showReady);
     this.els.readyBtn.setAttribute('aria-pressed', String(this.showReady));
     this.renderer.showReady = this.showReady && human;
@@ -338,7 +378,7 @@ export class GameScreen {
     const m = this.mode;
     const tile = this.renderer.hover ?? (m.kind === 'selected' || m.kind === 'moved' || m.kind === 'inspect' ? m.unit : null);
     if (!tile) {
-      el.append(h('h3', {}, 'Battlefield'), h('p', { class: 'muted' }, 'Hover a tile or unit for details. Click your units to command them.'));
+      el.append(h('h3', {}, 'Battlefield'), h('p', { class: 'muted' }, this.touchUI ? 'Tap a tile or unit for details. Tap your units to command them.' : 'Hover a tile or unit for details. Click your units to command them.'));
       return;
     }
     const found = unitAt(s, tile.x, tile.y);
@@ -475,39 +515,39 @@ export class GameScreen {
     if (m.kind === 'moved') {
       const def = getDef(m.unit.defId);
       el.append(h('span', { class: 'action-title' }, def.name));
-      if (canCaptureAt(this.state, m.unit, m.dest)) el.append(button('Capture (C)', () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', { 'data-testid': 'capture' }));
+      if (canCaptureAt(this.state, m.unit, m.dest)) el.append(button(this.key('Capture (C)'), () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', { 'data-testid': 'capture' }));
       const ult = this.ultOption(m.unit, m.dest);
       if (ult) el.append(button(`R · ${def.ult!.name}`, () => this.tryUlt(), 'ult', { 'data-testid': 'ult', title: def.ult!.text }));
       const moved = m.dest.x !== m.unit.x || m.dest.y !== m.unit.y;
       const ust = unitStats(this.state, m.unit);
       for (const st of demolishTargets(this.state, { ...m.unit, x: m.dest.x, y: m.dest.y }, m.dest))
-        el.append(button(`Demolish ${STRUCT_NAME[st.kind]} (X)`, () => this.commit(m.unit, m.dest, { kind: 'demolish', x: st.x, y: st.y }), 'danger', { 'data-testid': 'demolish', title: 'Smash this enemy structure back to neutral. The Herald is spent.' }));
-      if (this.renderer.highlights.attack.size) el.append(h('span', { class: 'hint' }, 'Click a red target to attack'));
+        el.append(button(this.key(`Demolish ${STRUCT_NAME[st.kind]} (X)`), () => this.commit(m.unit, m.dest, { kind: 'demolish', x: st.x, y: st.y }), 'danger', { 'data-testid': 'demolish', title: 'Smash this enemy structure back to neutral. The Herald is spent.' }));
+      if (this.renderer.highlights.attack.size) el.append(h('span', { class: 'hint' }, this.touchUI ? 'Tap a red target twice to attack' : 'Click a red target to attack'));
       else if (ust.maxRange > 1 && moved && ust.abilities.includes('siege')) el.append(h('span', { class: 'hint warn' }, "Siege: can't fire after moving"));
       else if (ust.maxRange > 1) el.append(h('span', { class: 'hint' }, `No targets in range (${ust.minRange}\u2013${ust.maxRange})`));
-      if (this.renderer.highlights.heal.size) el.append(h('span', { class: 'hint' }, 'Click a green ally to mend'));
-      el.append(button('Wait (W)', () => this.commit(m.unit, m.dest, { kind: 'wait' }), '', { 'data-testid': 'wait' }));
-      el.append(button('Cancel (Esc)', () => this.cancel()));
+      if (this.renderer.highlights.heal.size) el.append(h('span', { class: 'hint' }, `${this.verb} a green ally to mend`));
+      el.append(button(this.key('Wait (W)'), () => this.commit(m.unit, m.dest, { kind: 'wait' }), '', { 'data-testid': 'wait' }));
+      el.append(button(this.key('Cancel (Esc)'), () => this.cancel()));
     } else if (m.kind === 'ult') {
       const u = getDef(m.unit.defId).ult!;
       el.append(h('span', { class: 'action-title' }, u.name));
-      el.append(h('span', { class: 'hint' }, 'Click a purple target to cast. Hover to preview the area.'));
-      el.append(button('Cancel (Esc)', () => this.cancel()));
+      el.append(h('span', { class: 'hint' }, this.touchUI ? 'Tap a purple target to preview, tap again to cast.' : 'Click a purple target to cast. Hover to preview the area.'));
+      el.append(button(this.key('Cancel (Esc)'), () => this.cancel()));
     } else if (m.kind === 'selected') {
       const def = getDef(m.unit.defId);
       el.append(h('span', { class: 'action-title' }, def.name));
-      el.append(h('span', { class: 'hint' }, 'Click (or right-click) a blue tile to move, a red enemy to attack, or the unit itself to act in place.'));
-      el.append(button('Fortify (F)', () => this.fortify(), '', { 'data-testid': 'fortify', title: 'End this unit\'s turn where it stands' }));
-      el.append(button('Skip (Space)', () => this.skipUnit(), '', { 'data-testid': 'skip', title: 'Come back to this unit later' }));
-      el.append(button('Cancel (Esc)', () => this.cancel()));
+      el.append(h('span', { class: 'hint' }, this.touchUI ? 'Tap a blue tile to move, a red enemy to attack, or the unit itself to act in place.' : 'Click (or right-click) a blue tile to move, a red enemy to attack, or the unit itself to act in place.'));
+      el.append(button(this.key('Fortify (F)'), () => this.fortify(), '', { 'data-testid': 'fortify', title: 'End this unit\'s turn where it stands' }));
+      el.append(button(this.key('Skip (Space)'), () => this.skipUnit(), '', { 'data-testid': 'skip', title: 'Come back to this unit later' }));
+      el.append(button(this.key('Cancel (Esc)'), () => this.cancel()));
     } else if (m.kind === 'inspect') {
       const def = getDef(m.unit.defId);
       el.append(h('span', { class: 'action-title' }, def.name));
       el.append(h('span', { class: 'hint' }, 'Threat range: orange = where it can move, red = where it can strike this turn.'));
-      el.append(button('Close (Esc)', () => this.setMode({ kind: 'idle' })));
+      el.append(button(this.key('Close (Esc)'), () => this.setMode({ kind: 'idle' })));
     } else if (m.kind === 'summon') {
       el.append(h('span', { class: 'hint' }, `Place ${m.def.name} on a gold tile.`));
-      el.append(button('Cancel (Esc)', () => this.cancel()));
+      el.append(button(this.key('Cancel (Esc)'), () => this.cancel()));
     } else if (m.kind === 'locked' && !this.isHumanTurn() && this.state.status === 'playing') {
       el.append(h('span', { class: 'hint' }, `${currentPlayer(this.state).name} is thinking…`));
       el.append(button(this.renderer.speed >= 4 ? 'Normal speed' : 'Fast forward', () => {
@@ -746,19 +786,175 @@ export class GameScreen {
     return null;
   }
 
-  private onMouseMove(e: MouseEvent): void {
-    if (this.drag) {
-      const dx = e.clientX - this.drag.x;
-      const dy = e.clientY - this.drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 6) this.drag.moved = true;
-      if (this.drag.moved) {
-        this.renderer.stopGlide();
-        this.renderer.camX = this.drag.camX - dx;
-        this.renderer.camY = this.drag.camY - dy;
-        this.renderer.clampCamera();
+  /** Small screens: compact labels, bottom action bar, details in a sheet. */
+  private get compact(): boolean {
+    return !!this.compactMq?.matches;
+  }
+
+  private get verb(): string {
+    return this.touchUI ? 'Tap' : 'Click';
+  }
+
+  /** Drops the keyboard shortcut from a button label on touch screens ("Wait (W)" -> "Wait"). */
+  private key(label: string): string {
+    return this.touchUI ? label.replace(/ \((?:[A-Z]|Esc|Space)\)$/, '') : label;
+  }
+
+  private toggleSheet(open?: boolean): void {
+    const on = this.gameEl.classList.toggle('sheet-open', open);
+    if (on) this.updateInfo();
+  }
+
+  private onPointerDown(e: PointerEvent): void {
+    if (e.pointerType === 'mouse' && e.button > 2) return;
+    const canvas = this.renderer.canvas;
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      /* synthetic events */
+    }
+    if (e.pointerType !== 'mouse' && !this.touchUI) {
+      this.touchUI = true;
+      this.gameEl.classList.add('touch');
+      this.updateActions();
+    }
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const r = this.renderer;
+    if (this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      this.gesture = { dist0: dist, mx0: mx, my0: my, dist, mx, my, mode: null };
+      if (this.drag) {
+        this.drag.multi = true;
+        this.drag.moved = true;
+      }
+      r.stopGlide();
+      return;
+    }
+    if (this.pointers.size > 2) return;
+    const tilt = e.pointerType === 'mouse' && (e.button === 2 || (e.button === 0 && e.shiftKey));
+    this.drag = { x: e.clientX, y: e.clientY, camX: r.camX, camY: r.camY, moved: false, tilt: r.tilt, mode: tilt ? 'tilt' : 'pan', multi: false, touch: e.pointerType !== 'mouse' };
+  }
+
+  private onPointerMove(e: PointerEvent): void {
+    const p = this.pointers.get(e.pointerId);
+    if (p) {
+      p.x = e.clientX;
+      p.y = e.clientY;
+    }
+    if (this.gesture && this.pointers.size >= 2) return this.onGesture();
+    const d = this.drag;
+    if (d && p && !d.multi) {
+      const dx = e.clientX - d.x;
+      const dy = e.clientY - d.y;
+      if (!d.moved && Math.abs(dx) + Math.abs(dy) > (d.touch ? 10 : 6)) d.moved = true;
+      if (d.moved) {
+        const r = this.renderer;
+        r.stopGlide();
+        if (d.mode === 'tilt') {
+          const rect = r.canvas.getBoundingClientRect();
+          r.setTilt(d.tilt + dy * 0.004, d.x - rect.left, d.y - rect.top);
+          this.updateCompass();
+        } else {
+          r.camX = d.camX - dx;
+          r.camY = d.camY - dy;
+          r.clampCamera();
+        }
       }
     }
-    const t = this.renderer.tileAt(e.clientX, e.clientY);
+    if (e.pointerType === 'mouse') this.hoverAt(e.clientX, e.clientY);
+  }
+
+  private onGesture(): void {
+    const g = this.gesture!;
+    const [a, b] = [...this.pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    if (!g.mode) {
+      const dd = Math.abs(dist - g.dist0);
+      const ddx = mx - g.mx0;
+      const ddy = my - g.my0;
+      if (dd > 16) g.mode = 'pinch';
+      else if (Math.abs(ddy) > 14 && Math.abs(ddy) > Math.abs(ddx) * 1.5) g.mode = 'tilt';
+      else if (Math.hypot(ddx, ddy) > 14) g.mode = 'pinch';
+      else return;
+    }
+    const r = this.renderer;
+    const rect = r.canvas.getBoundingClientRect();
+    if (g.mode === 'pinch') {
+      if (g.dist > 0) r.zoomAt(dist / g.dist, mx - rect.left, my - rect.top);
+      r.pan(g.mx - mx, g.my - my);
+    } else {
+      r.setTilt(r.tilt + (my - g.my) * 0.0035, g.mx0 - rect.left, g.my0 - rect.top);
+      this.updateCompass();
+    }
+    g.dist = dist;
+    g.mx = mx;
+    g.my = my;
+  }
+
+  private onPointerUp(e: PointerEvent): void {
+    this.pointers.delete(e.pointerId);
+    if (this.pointers.size >= 2) return;
+    const tilted = this.gesture?.mode === 'tilt';
+    this.gesture = null;
+    if (this.pointers.size) return;
+    const d = this.drag;
+    this.drag = null;
+    if (!d) return;
+    if ((d.mode === 'tilt' && d.moved) || tilted) {
+      this.saveTilt();
+      if (e.pointerType === 'mouse' && e.button === 2) this.suppressContext = true;
+    }
+    if (d.moved || d.multi) return;
+    if (e.pointerType === 'mouse') {
+      if (e.button === 0 && d.mode === 'pan') this.onClick(e);
+    } else this.onTap(e.clientX, e.clientY);
+  }
+
+  /** Touch tap: commands like a click, but an attack or ultimate target needs a second tap so the forecast can be read first. */
+  private onTap(clientX: number, clientY: number): void {
+    const t = this.renderer.tileAt(clientX, clientY);
+    if (!t) return;
+    const s = this.state;
+    const k = idx(s, t.x, t.y);
+    const m = this.mode;
+    const hl = this.renderer.highlights;
+    const target = unitAt(s, t.x, t.y);
+    const risky = target && (((m.kind === 'selected' || m.kind === 'moved') && hl.attack.has(k)) || (m.kind === 'ult' && hl.ult.has(k)));
+    if (risky && this.tapArmed !== k) {
+      this.tapArmed = k;
+      this.hoverAt(clientX, clientY);
+      const f = this.forecastFor(t);
+      toast(f ? `${f.textContent}. Tap again to confirm.` : 'Tap again to confirm.');
+      return;
+    }
+    this.tapArmed = -1;
+    this.renderer.hover = null;
+    this.clickTile(t);
+    if (this.mode.kind === 'idle') {
+      this.renderer.hover = t;
+      this.updateInfo();
+    }
+  }
+
+  /** Pitches the camera by `d` and remembers it. */
+  private tiltView(d: number): void {
+    this.renderer.setTilt(this.renderer.tilt + d);
+    this.saveTilt();
+  }
+
+  private saveTilt(): void {
+    this.settings.tilt = this.renderer.tilt;
+    storage.saveSettings(this.settings);
+    this.updateCompass();
+  }
+
+  private hoverAt(clientX: number, clientY: number): void {
+    const t = this.renderer.tileAt(clientX, clientY);
     const prev = this.renderer.hover;
     if (t?.x === prev?.x && t?.y === prev?.y) return;
     this.renderer.hover = t;
@@ -1199,7 +1395,7 @@ export class GameScreen {
     }
     const ready = this.state.units.filter((u) => u.owner === this.state.current && !u.acted).length;
     const p = currentPlayer(this.state);
-    const buyable = affordableSummons(this.state, p.id);
+    const buyable = p.muteGoldWarning ? [] : affordableSummons(this.state, p.id);
     const idle = ready > 0 && this.settings.confirmEndTurn;
     if (idle || buyable.length) {
       let close = () => {};
@@ -1218,6 +1414,18 @@ export class GameScreen {
             )
           : null,
         idle ? h('p', {}, `${ready} unit${ready > 1 ? 's have' : ' has'} not acted yet.`) : null,
+        buyable.length
+          ? h(
+              'label',
+              { class: 'mute-gold' },
+              h('input', {
+                type: 'checkbox',
+                'data-testid': 'mute-gold',
+                onchange: (e: Event) => (p.muteGoldWarning = (e.target as HTMLInputElement).checked || undefined),
+              }),
+              " Don't warn me about unspent gold again this game",
+            )
+          : null,
         h(
           'div',
           { class: 'row' },
@@ -1272,9 +1480,18 @@ export class GameScreen {
     const mine = this.state.units.filter((u) => u.owner === p.id && !u.acted);
     const champ = mine.find((u) => getDef(u.defId).archetype === 'commander') ?? mine[0];
     if (champ) {
-      this.renderer.focus(champ);
+      if (this.compact) this.closeUpView();
+      this.renderer.focus(champ, this.compact);
       if (this.settings.autoSelect) this.setMode({ kind: 'selected', unit: champ });
     }
+  }
+
+  /** Phones: zoom in so tiles are big enough to tap (about seven tiles across). */
+  private closeUpView(): void {
+    const r = this.renderer;
+    const w = r.canvas.clientWidth;
+    const want = Math.min(1.4, Math.max(0.6, w / (TW * 7)));
+    if (r.zoom < want) r.zoomAt(want / r.zoom, w / 2, r.canvas.clientHeight / 2);
   }
 
   private handoff(): Promise<void> {
@@ -1657,6 +1874,14 @@ export class GameScreen {
       case ']':
         this.rotateView(1);
         break;
+      case 'PageUp':
+        e.preventDefault();
+        this.tiltView(0.07);
+        break;
+      case 'PageDown':
+        e.preventDefault();
+        this.tiltView(-0.07);
+        break;
       case 'Escape':
         this.cancel();
         break;
@@ -1727,6 +1952,7 @@ export class GameScreen {
 
   private updateCompass(): void {
     this.compassEl.textContent = `${this.renderer.rotation * 90}\u00B0`;
+    this.tiltEl.textContent = `${Math.round((Math.asin(Math.min(1, this.renderer.tilt)) * 180) / Math.PI)}\u00B0`;
   }
 
   private toggleReady(): void {

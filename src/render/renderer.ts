@@ -4,7 +4,7 @@ import { canSee, isConcealed, teamOf, visibleTiles } from '../core/vision';
 import { getDef } from '../data/units';
 import { captureFx, dayTint, dissolveFx, dustFx, REGION_FX, summonFx, Weather } from './ambience';
 import { attackLook, bodyHeight, fxScale, IMPACT_MS, IMPACT_SHAKE, impactFor, impactFx, isMelee, projectileFx, travelTime, type AttackStyle, type Fx } from './attack-fx';
-import { Board, TH, TW } from './iso';
+import { Board, TILT_DEFAULT, TILT_MAX, TILT_MIN, TW } from './iso';
 import { chargeFx, drawStatus, shieldBurstFx, shockwaveFx, stunBurstFx, ultColor, ultShotFx } from './ult-fx';
 import { ANCHOR_X, ANCHOR_Y, SPRITE_H, SPRITE_W, spriteVariant, unitSprite } from './sprites';
 import { buildBoard, drawStructure, starfield, structureCoreY } from './terrain';
@@ -133,6 +133,11 @@ export class Renderer {
   speed = 1;
   /** Board view rotation in 90 degree steps (0-3). */
   private rot = 0;
+  /** Camera pitch (tile height / width) the board uses now, and the pitch the cached layers were painted at. */
+  private tiltV = TILT_DEFAULT;
+  private layerTilt = TILT_DEFAULT;
+  private fogTilt = TILT_DEFAULT;
+  private tiltTimer = 0;
   private resizeObs: ResizeObserver;
   /** Team whose fog of war is shown (null = see everything). */
   private viewerTeam: number | null = null;
@@ -180,9 +185,10 @@ export class Renderer {
     const rebuild = state.mapId !== this.state.mapId || state.theme !== this.state.theme || state.width !== this.state.width || state.height !== this.state.height;
     this.state = state;
     if (rebuild) {
-      const b = buildBoard(state, this.rot);
+      const b = buildBoard(state, this.rot, this.tiltV);
       this.layer = b.canvas;
       this.board = b.board;
+      this.layerTilt = this.tiltV;
       this.facing.clear();
       this.fogDirty = true;
     }
@@ -256,8 +262,9 @@ export class Renderer {
       this.fogLayer = null;
       return;
     }
-    const w = this.layer.width;
-    const h = this.layer.height;
+    const w = this.board.pixelW;
+    const h = this.board.pixelH;
+    this.fogTilt = this.tiltV;
     const raw = document.createElement('canvas');
     raw.width = w;
     raw.height = h;
@@ -291,9 +298,10 @@ export class Renderer {
   rotate(steps: number): void {
     const mid = this.tileAtView(this.viewW / 2, this.viewH / 2);
     this.rot = (((this.rot + steps) % 4) + 4) % 4;
-    const b = buildBoard(this.state, this.rot);
+    const b = buildBoard(this.state, this.rot, this.tiltV);
     this.layer = b.canvas;
     this.board = b.board;
+    this.layerTilt = this.tiltV;
     this.facing.clear();
     this.backs.clear();
     this.fogDirty = true;
@@ -304,6 +312,51 @@ export class Renderer {
       this.camY = c.y * this.zoom - this.viewH / 2;
     }
     this.clampCamera();
+  }
+
+  get tilt(): number {
+    return this.tiltV;
+  }
+
+  /**
+   * Pitches the camera (0.3 = low, looking across the field; 0.86 = nearly top-down), keeping the
+   * spot under (sx, sy) (default: screen centre) in place. The painted board is stretched while
+   * the value keeps changing and repainted shortly after it settles.
+   */
+  setTilt(v: number, sx = this.viewW / 2, sy = this.viewH / 2, now = false): void {
+    v = Math.max(TILT_MIN, Math.min(TILT_MAX, v));
+    if (Math.abs(v - this.tiltV) < 1e-4) return;
+    const g = this.board.unproject((sx + this.camX) / this.zoom, (sy + this.camY) / this.zoom);
+    this.tiltV = v;
+    this.board = new Board(this.state.width, this.state.height, this.rot, v);
+    this.camTarget = null;
+    const rx = this.board.rotate(g.gx, g.gy);
+    const c = this.board.projectView(rx[0], rx[1]);
+    this.camX = c.x * this.zoom - sx;
+    this.camY = c.y * this.zoom - sy;
+    this.clampCamera();
+    clearTimeout(this.tiltTimer);
+    const repaint = () => {
+      if (this.layerTilt === this.tiltV) return;
+      const b = buildBoard(this.state, this.rot, this.tiltV);
+      this.layer = b.canvas;
+      this.board = b.board;
+      this.layerTilt = this.tiltV;
+      this.fogDirty = true;
+    };
+    if (now) repaint();
+    else this.tiltTimer = window.setTimeout(repaint, 220);
+  }
+
+  /** Draws a layer painted at pitch `from` stretched to the current pitch. */
+  private drawStretched(img: HTMLCanvasElement, from: number): void {
+    const k = this.tiltV / from;
+    if (Math.abs(k - 1) < 1e-4) {
+      this.ctx.drawImage(img, 0, 0);
+      return;
+    }
+    const top = this.board.top;
+    this.ctx.drawImage(img, 0, top - top * k, img.width, img.height * k);
   }
 
   private tileAtView(sx: number, sy: number): { gx: number; gy: number } | null {
@@ -444,7 +497,7 @@ export class Renderer {
   /** Screen position (CSS px, relative to the canvas) of a tile's bounding box top-left corner. */
   tileToScreen(p: Point): { x: number; y: number; size: number } {
     const c = this.board.center(p.x, p.y);
-    return { x: (c.x - TW / 2) * this.zoom - this.camX, y: (c.y - TW / 4) * this.zoom - this.camY, size: TW * this.zoom };
+    return { x: (c.x - TW / 2) * this.zoom - this.camX, y: (c.y - this.board.th / 2) * this.zoom - this.camY, size: TW * this.zoom };
   }
 
   // ---------------------------------------------------------------- animation
@@ -912,8 +965,8 @@ export class Renderer {
     ctx.scale(this.zoom, this.zoom);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(this.layer, 0, 0);
-    if (this.fogLayer) ctx.drawImage(this.fogLayer, 0, 0);
+    this.drawStretched(this.layer, this.layerTilt);
+    if (this.fogLayer) this.drawStretched(this.fogLayer, this.fogTilt);
 
     const w = state.width;
     const h = this.highlights;
@@ -1022,7 +1075,7 @@ export class Renderer {
       const end = board.center(h.path[h.path.length - 1].x, h.path[h.path.length - 1].y);
       ctx.save();
       ctx.translate(end.x, end.y);
-      ctx.scale(1, 0.5);
+      ctx.scale(1, this.board.flat);
       ctx.beginPath();
       ctx.arc(0, 0, 7, 0, Math.PI * 2);
       ctx.fillStyle = '#fff';
@@ -1041,7 +1094,7 @@ export class Renderer {
       ctx.save();
       ctx.globalAlpha = v.alpha;
       ctx.translate(c.x + v.ox, c.y + v.oy);
-      ctx.scale(1, 0.5);
+      ctx.scale(1, this.board.flat);
       ctx.beginPath();
       ctx.arc(0, 0, 19, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(0,0,0,0.32)';
@@ -1078,7 +1131,7 @@ export class Renderer {
     const cx = state.width / 2;
     const cy = state.height / 2;
     for (const v of shown) {
-      items.push({ depth: board.center(v.x, v.y).y + 0.6 * (TH / 2), draw: () => this.drawUnit(v, t, cx, cy) });
+      items.push({ depth: board.center(v.x, v.y).y + 0.6 * (board.th / 2), draw: () => this.drawUnit(v, t, cx, cy) });
     }
     items.sort((a, b) => a.depth - b.depth);
     for (const it of items) it.draw();
@@ -1093,7 +1146,7 @@ export class Renderer {
     if (h.pathNote && h.path.length > 1) {
       const last = h.path[h.path.length - 1];
       const end = board.center(last.x, last.y);
-      this.label(end.x, end.y + TH / 2 + 9, h.pathNote, '#dff0ff', 11);
+      this.label(end.x, end.y + board.th / 2 + 9, h.pathNote, '#dff0ff', 11);
     }
 
     const cues = new Set(h.cue);
@@ -1185,7 +1238,7 @@ export class Renderer {
     if (flies) {
       ctx.save();
       ctx.translate(c.x, c.y);
-      ctx.scale(1, 0.5);
+      ctx.scale(1, this.board.flat);
       ctx.beginPath();
       ctx.arc(0, 0, 13 - lift * 0.2, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(0,0,0,0.28)';

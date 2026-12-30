@@ -25,6 +25,8 @@ export interface Settings {
   dayNight: boolean;
   /** Camera follows AI moves. */
   followAI: boolean;
+  /** Camera pitch: tile height / width (0.5 = classic isometric). */
+  tilt: number;
   /** The tutorial has been offered/finished. */
   tutorialDone: boolean;
 }
@@ -81,7 +83,7 @@ export const storage = {
   },
   resetCampaign: () => write(CAMPAIGN, null),
   settings(): Settings {
-    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, sound: true, voice: true, voiceName: '', weather: true, dayNight: true, followAI: true, tutorialDone: false };
+    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, tilt: 0.5, sound: true, voice: true, voiceName: '', weather: true, dayNight: true, followAI: true, tutorialDone: false };
     try {
       return { ...d, ...JSON.parse(read(SETTINGS) ?? '{}') };
     } catch {

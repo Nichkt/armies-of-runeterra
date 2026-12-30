@@ -60,13 +60,24 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | [ / Q, ] | Rotate the board 90° left or right |
 | Arrows / A / D, mouse drag | Pan |
 | + / −, mouse wheel | Zoom |
+| Page Up / Page Down, right-drag or Shift+drag | Tilt the camera between a low, side-on view (about 17°) and a high, top-down one (about 59°) |
 | Home | Fit the map to the screen |
 | B | Item shop |
 | X | Demolish (Rift Herald) |
 | Ctrl+Z | Undo the last move |
 | M | Toggle the minimap |
 
-Civ-style cues: the selected unit's reachable tiles, the path with the MP left, the attack range from where it stands after moving, a threat view that shows enemy reach, and a combat preview of damage dealt and taken. The top-right controls rotate, zoom and fit the board.
+Civ-style cues: the selected unit's reachable tiles, the path with the MP left, the attack range from where it stands after moving, a threat view that shows enemy reach, and a combat preview of damage dealt and taken. The top-right controls rotate, zoom, tilt and fit the board. The end-turn gold warning has a "don't warn me again this game" box.
+
+### Phones and tablets
+
+On narrow or short screens the game switches to a compact layout. The board fills the screen, the main buttons sit in a bar along the bottom, unit and match details open from **Info** as a bottom sheet, and the minimap is collapsed until you tap its button. Each of your turns starts zoomed in on your champion.
+
+- **Tap** to select, move or capture.
+- **Attacks and ultimates take two taps:** the first shows the damage forecast and the second confirms.
+- **Drag one finger** to pan.
+- **Pinch** to zoom.
+- **Swipe two fingers up or down** to tilt the camera.
 
 ## Project layout
 

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { devices, expect, test, type Page } from '@playwright/test';
 
 interface DebugGame {
   gameState: {
@@ -165,4 +165,70 @@ test('codex lists every unit of a region', async ({ page }) => {
   await expect(page.locator('.codex-unit')).toHaveCount(13);
   await page.getByRole('button', { name: /The Jungle/ }).click();
   await expect(page.locator('.codex-unit')).toHaveCount(8);
+});
+
+test.describe('phone', () => {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { defaultBrowserType, ...iphone } = devices['iPhone 13'];
+  test.use(iphone);
+
+  test('mobile layout: tap to move, info sheet, tilt, and muting the gold warning', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.getByTestId('skirmish').click();
+    await page.getByTestId('start').click();
+    await expect(page.getByTestId('board')).toBeVisible();
+    // Everything fits: no sideways scrolling, and the turn controls sit on screen.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await expect(page.getByTestId('end-turn')).toBeInViewport();
+    await expect(page.getByTestId('menu')).toBeInViewport();
+
+    // The champion is auto-selected; tap one of its blue tiles to move there.
+    const spot = await page.evaluate(() => {
+      const g = (window as unknown as { aor: { game: any } }).aor.game;
+      const r = g.renderer;
+      const w = g.gameState.width;
+      const sel = r.highlights.selected;
+      const k = [...r.highlights.move].find((k: number) => k % w !== sel.x || Math.floor(k / w) !== sel.y) as number;
+      const t = r.tileToScreen({ x: k % w, y: Math.floor(k / w) });
+      const rect = r.canvas.getBoundingClientRect();
+      return { x: rect.left + t.x + t.size / 2, y: rect.top + t.y + (t.size * r.tilt) / 2 };
+    });
+    await page.touchscreen.tap(spot.x, spot.y);
+    await expect(page.getByTestId('wait')).toBeVisible();
+    await page.getByTestId('wait').tap();
+
+    // Details live in a bottom sheet.
+    await expect(page.locator('.side')).toBeHidden();
+    await page.getByTestId('info-toggle').tap();
+    await expect(page.locator('.side')).toBeVisible();
+    await page.getByTestId('info-toggle').tap();
+
+    // The camera can be pitched.
+    const tilt = () => page.evaluate(() => (window as unknown as { aor: { game: any } }).aor.game.renderer.tilt as number);
+    const t0 = await tilt();
+    await page.getByTestId('tilt-up').tap();
+    expect(await tilt()).toBeGreaterThan(t0);
+
+    // Mute the unspent-gold warning; it stays quiet for the rest of the game.
+    const setGold = () => page.evaluate(() => ((window as unknown as { aor: { game: DebugGame } }).aor.game.gameState.players[0].mana = 100));
+    await setGold();
+    await page.getByTestId('end-turn').tap();
+    await expect(page.getByTestId('end-turn-warning')).toContainText('You still have 100 gold');
+    await page.getByTestId('mute-gold').check();
+    await page.getByTestId('confirm-end').tap();
+    await expect.poll(async () => { const g = await game(page); return g.round === 2 && g.current === 0; }, { timeout: 30_000 }).toBe(true);
+    await setGold();
+    for (const u of (await game(page)).units.filter((u) => u.owner === 0)) {
+      await page.evaluate((id) => {
+        const g = (window as unknown as { aor: { game: DebugGame } }).aor.game.gameState;
+        g.units.find((x) => x.id === id)!.acted = true;
+      }, u.id);
+    }
+    await page.evaluate(() => (window as unknown as { aor: { game: any } }).aor.game.refresh());
+    await page.getByTestId('end-turn').tap();
+    await expect(page.getByTestId('end-turn-warning')).toHaveCount(0);
+    await expect.poll(async () => (await game(page)).current, { timeout: 30_000 }).not.toBe(0);
+    expect(errors).toEqual([]);
+  });
 });
