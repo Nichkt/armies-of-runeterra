@@ -9,6 +9,7 @@ import { planPlants, plantRound, usePlant } from './plants';
 import { unitStats } from './stats';
 import { TURRET_DAMAGE, TURRET_RANGE, updateExplored } from './vision';
 import { pathTo } from './pathfinding';
+import { footprint } from './footprint';
 import {
   ALLEGIANCE_PER_LEVEL,
   allegianceCap, allegianceLevel,
@@ -18,7 +19,6 @@ import {
   captureProgress,
   capturesInstantly,
   demolishTargets,
-  canStand,
   currentPlayer,
   dist,
   healTargets,
@@ -30,12 +30,12 @@ import {
   incomeFor,
   isEnemy,
   log,
-  MAX_HP,
+  maxHpOf,
+  fits,
   structureAt,
   summonOptions,
   summonTiles,
   terrainAt,
-  unitAt,
   unitById,
 } from './queries';
 import { randomSeed } from './rng';
@@ -45,6 +45,8 @@ export const STARTING_MANA = 40;
 export const HEAL_ON_STRUCTURE = 2;
 export const REGEN = 2;
 export const MEND = 3;
+/** Owner turn-starts a regular unit must hold a structure before it falls (three turns counting the one it starts on). */
+export const CAPTURE_TURNS = 2;
 /** A commander starts owning a free Nexus within this many tiles of its start. */
 export const START_NEXUS_RANGE = 6;
 
@@ -209,7 +211,7 @@ export function createGame(setup: GameSetup): GameState {
 
 function spawn(state: GameState, owner: number, defId: string, at: Point, acted: boolean): Unit {
   getDef(defId);
-  const unit: Unit = { id: state.nextUnitId++, defId, owner, x: at.x, y: at.y, hp: MAX_HP, acted, undyingUsed: false };
+  const unit: Unit = { id: state.nextUnitId++, defId, owner, x: at.x, y: at.y, hp: maxHpOf({ defId }), acted, undyingUsed: false };
   state.units.push(unit);
   return unit;
 }
@@ -221,7 +223,7 @@ function nearestFree(state: GameState, from: Point, defId: string): Point | null
   const queue: Point[] = [from];
   while (queue.length) {
     const p = queue.shift()!;
-    if (canStand(state, def, p.x, p.y) && !unitAt(state, p.x, p.y) && !structureAt(state, p.x, p.y)) return p;
+    if (fits(state, def, p.x, p.y) && !footprint({ ...p, defId }).some((q) => structureAt(state, q.x, q.y))) return p;
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
       const n = { x: p.x + dx, y: p.y + dy };
       const k = n.y * state.width + n.x;
@@ -251,17 +253,17 @@ export function beginTurn(state: GameState): GameEvent[] {
     const c = captureProgress(state, s);
     if (!c) delete s.capturing;
     else if (c.owner === p.id) {
-      if (s.owner === null || isEnemy(state, p.id, s.owner)) completeCapture(state, s, p.id, events);
-      else delete s.capturing;
+      if (s.owner !== null && !isEnemy(state, p.id, s.owner)) delete s.capturing;
+      else if ((s.capturing.left ?? 1) > 1) {
+        s.capturing.left = (s.capturing.left ?? 1) - 1;
+        events.push({ type: 'captureStart', x: s.x, y: s.y, owner: p.id, unitId: c.unitId, kind: s.kind });
+        log(state, `${p.name} holds the ${s.kind === 'village' ? 'Turret' : s.kind}; it falls next turn.`);
+      } else completeCapture(state, s, p.id, events);
     }
   }
   const inc = incomeFor(state, p.id);
   p.mana += inc.mana;
   p.vp += inc.vp;
-  if (p.baron) {
-    p.baron -= 1;
-    if (!p.baron) log(state, `${p.name}'s Hand of Baron fades.`);
-  }
   for (const u of state.units) {
     if (u.owner !== p.id) continue;
     u.acted = false;
@@ -277,7 +279,7 @@ export function beginTurn(state: GameState): GameEvent[] {
     let heal = unitStats(state, u).regen;
     const s = structureAt(state, u.x, u.y);
     if (s && s.owner === p.id) heal += HEAL_ON_STRUCTURE;
-    heal = Math.min(heal, MAX_HP - u.hp);
+    heal = Math.min(heal, maxHpOf(u) - u.hp);
     if (heal > 0) {
       u.hp += heal;
       events.push({ type: 'heal', unitId: u.id, amount: heal, x: u.x, y: u.y });
@@ -389,14 +391,14 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
     if (capturesInstantly(unit)) {
       completeCapture(state, s, unit.owner, events);
     } else {
-      s.capturing = { unitId: unit.id, owner: unit.owner };
+      s.capturing = { unitId: unit.id, owner: unit.owner, left: CAPTURE_TURNS };
       events.push({ type: 'captureStart', x: s.x, y: s.y, owner: unit.owner, unitId: unit.id, kind: s.kind });
-      log(state, `${def.name} begins capturing a ${s.kind}; it falls next turn if they hold.`);
+      log(state, `${def.name} begins capturing a ${s.kind}; it falls in ${CAPTURE_TURNS} turns if they hold.`);
     }
   } else if (action.kind === 'heal') {
     const t = unitById(state, action.target)!;
     events.push({ type: 'attack', unitId: unit.id, targetId: t.id, from: { x: unit.x, y: unit.y }, to: { x: t.x, y: t.y }, mend: true });
-    const amount = Math.min(MEND, MAX_HP - t.hp);
+    const amount = Math.min(MEND, maxHpOf(t) - t.hp);
     t.hp += amount;
     events.push({ type: 'heal', unitId: t.id, amount, x: t.x, y: t.y });
     log(state, `${def.name} mends ${getDef(t.defId).name}.`);

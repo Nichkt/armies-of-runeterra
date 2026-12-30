@@ -91,6 +91,10 @@ export interface UnitDef {
   title?: string;
   /** Champion ultimate. */
   ult?: Ultimate;
+  /** Footprint: tiles per side (default 1). Baron Nashor is 2, covering (x..x+1, y..y+1). */
+  size?: number;
+  /** Maximum HP (default 10). */
+  maxHp?: number;
 }
 
 /**
@@ -153,8 +157,8 @@ export interface Structure {
   y: number;
   kind: StructureKind;
   owner: number | null;
-  /** A regular unit halfway through capturing (champions capture instantly). */
-  capturing?: { unitId: number; owner: number };
+  /** A regular unit capturing (champions capture instantly). `left`: owner turn-starts until it falls (missing = 1). */
+  capturing?: { unitId: number; owner: number; left?: number };
 }
 
 export interface Unit {
@@ -202,7 +206,7 @@ export interface Player {
   items?: string[];
   /** Elemental Drakes slain: each grants a permanent stack. */
   drakes?: number;
-  /** Own turns left on Hand of Baron. */
+  /** Hand of Baron: set (> 0) once this summoner has slain Baron Nashor; lasts the rest of the game. */
   baron?: number;
   /** Fog of war: tiles this summoner has ever seen (1 = explored), row-major. */
   explored?: number[];

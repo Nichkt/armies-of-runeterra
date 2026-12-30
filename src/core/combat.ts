@@ -1,7 +1,7 @@
 import { TERRAIN } from '../data/terrain';
 import { getDef } from '../data/units';
 import { jungleReward } from './jungle';
-import { dist, isEnemy, log, MAX_HP, structureAt, terrainAt } from './queries';
+import { dist, isEnemy, log, MAX_HP, maxHpOf, structureAt, terrainAt } from './queries';
 import { random } from './rng';
 import { hasAbility, rankOf, unitItems, unitStats } from './stats';
 import { hasLineOfSight } from './vision';
@@ -51,11 +51,11 @@ export function strikeDamage(state: GameState, attacker: Unit, target: Unit, ctx
   const a = unitStats(state, attacker);
   const t = unitStats(state, target);
   const aPos = ctx.attackerPos ?? attacker;
-  let atk = a.attack * (attacker.hp / MAX_HP);
+  let atk = a.attack * (attacker.hp / maxHpOf(attacker));
   if (!ctx.counter && a.abilities.includes('charge') && ctx.moved >= 3) atk *= 1.3;
-  if (a.region === 'noxus' && attacker.hp <= MAX_HP / 2) atk *= 1.25;
+  if (a.region === 'noxus' && attacker.hp <= maxHpOf(attacker) / 2) atk *= 1.25;
   if (a.region === 'shurima' && terrainAt(state, aPos.x, aPos.y) === 'sand') atk *= 1.15;
-  if (a.region === 'icathia' && target.hp < MAX_HP) atk *= 1.2;
+  if (a.region === 'icathia' && target.hp < maxHpOf(target)) atk *= 1.2;
   const tFlying = t.moveType === 'flying';
   if (tFlying && a.abilities.includes('antiAir')) atk *= 1.5;
   else if (tFlying && a.maxRange <= 1 && a.moveType !== 'flying') atk *= 0.5;
@@ -90,7 +90,7 @@ export function gainXp(state: GameState, unit: Unit, amount: number, events: Gam
 }
 
 function heal(unit: Unit, amount: number, events: GameEvent[]): void {
-  const h = Math.min(amount, MAX_HP - unit.hp);
+  const h = Math.min(amount, maxHpOf(unit) - unit.hp);
   if (h > 0 && unit.hp > 0) {
     unit.hp += h;
     events.push({ type: 'heal', unitId: unit.id, amount: h, x: unit.x, y: unit.y });
@@ -179,12 +179,18 @@ function strike(state: GameState, attacker: Unit, target: Unit, moved: number, c
   }
 }
 
+/** Execute bonus: +1 per 2 HP missing, measured on a 10 HP scale so huge monsters aren't one-shot. */
+function missingBonus(target: Unit): number {
+  const max = maxHpOf(target);
+  return Math.floor(((max - target.hp) * MAX_HP) / max / 2);
+}
+
 /** Damage an ultimate would deal to a target before Spell Shield and shields (no counter-attack, ignores defense and cover). */
 export function ultDamage(state: GameState, caster: Unit, target: Unit): number {
   const u = getDef(caster.defId).ult;
   if (!u) return 0;
   if (u.kind === 'mend') return u.pulse ?? 0;
-  let dmg = unitStats(state, caster).ultPower + (u.kind === 'execute' || u.reap ? Math.floor((MAX_HP - target.hp) / 2) : 0);
+  let dmg = unitStats(state, caster).ultPower + (u.kind === 'execute' || u.reap ? missingBonus(target) : 0);
   if (hasAbility(state, target, 'spellShield')) dmg = Math.ceil(dmg / 2);
   return Math.max(1, dmg);
 }
@@ -193,7 +199,7 @@ export function ultDamage(state: GameState, caster: Unit, target: Unit): number 
 export function ultVictims(state: GameState, caster: Unit, target: Unit | undefined, area: Point[]): Unit[] {
   const u = getDef(caster.defId).ult!;
   if (u.kind === 'strike' || u.kind === 'execute') return target ? [target] : [];
-  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  const inArea = (p: Point) => area.some((a) => dist(a, p) === 0);
   return state.units.filter((t) => isEnemy(state, t.owner, caster.owner) && inArea(t));
 }
 
@@ -206,7 +212,7 @@ export function resolveUlt(state: GameState, caster: Unit, target: Unit | undefi
   ];
   log(state, `${state.players[caster.owner].name}'s ${def.name} casts ${u.name}!`);
   caster.ultCd = u.cooldown;
-  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  const inArea = (p: Point) => area.some((a) => dist(a, p) === 0);
   const shieldUp = (a: Unit) => {
     if (!u.shield || !alive(state, a)) return;
     a.shield = Math.max(a.shield ?? 0, u.shield);
@@ -268,7 +274,7 @@ export function resolveAttack(state: GameState, attacker: Unit, target: Unit, mo
 /** Expected outcome of an attack, using an average roll and ignoring splash/undying (for UI and AI). */
 export function previewAttack(state: GameState, attacker: Unit, from: Point, target: Unit, moved: number): { dealt: number; taken: number } {
   const ghost: Unit = { ...attacker, x: from.x, y: from.y };
-  const counterOk = canCounter(state, target, from, target);
+  const counterOk = canCounter(state, target, ghost, target);
   const defenderFirst = hasAbility(state, target, 'firstStrike') && !hasAbility(state, attacker, 'firstStrike') && counterOk;
   if (defenderFirst) {
     const taken = Math.min(ghost.hp, strikeDamage(state, target, ghost, { moved: 0, counter: true, roll: 0.5 }, from));
@@ -299,7 +305,7 @@ export function turretVolley(state: GameState, owner: number, events: GameEvent[
     if (s.kind !== 'village' || s.owner !== owner) continue;
     const targets = turretTargets(state, s, owner, range);
     if (!targets.length) continue;
-    const score = (u: Unit) => (u.hp <= damage ? 100 : 0) + (getDef(u.defId).archetype === 'commander' ? 20 : 0) + (MAX_HP - u.hp);
+    const score = (u: Unit) => (u.hp <= damage ? 100 : 0) + (getDef(u.defId).archetype === 'commander' ? 20 : 0) + (maxHpOf(u) - u.hp);
     const t = targets.reduce((a, b) => (score(b) > score(a) ? b : a));
     events.push({ type: 'turret', x: s.x, y: s.y, owner, targetId: t.id, to: { x: t.x, y: t.y } });
     applyDamage(state, { owner, turret: { x: s.x, y: s.y } }, t, damage, events);

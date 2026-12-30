@@ -4,12 +4,13 @@ import { championsFor } from '../data/champions';
 import { moveCost } from '../data/terrain';
 import { hasAbility, unitStats } from './stats';
 import { canSee, hasLineOfSight, visibleTiles, visionRadius } from './vision';
+import { covers, footprint, gridDist, maxHpOf, MAX_HP, type Placed } from './footprint';
 import { ITEM_BY_ID, MAX_ITEMS } from '../data/items';
 import type { GameState, Player, PlayableRegionId, Point, Structure, TerrainId, Unit, UnitDef } from './types';
 
 export const INCOME = { nexus: 20, village: 10, hexgate: 15 } as const;
 export const VP_YIELD = { nexus: 50, village: 25, hexgate: 75 } as const;
-export const MAX_HP = 10;
+export { MAX_HP, maxHpOf };
 export const ALLEGIANCE_PER_LEVEL = 4;
 export const PILTOVER_BONUS = 2;
 
@@ -30,15 +31,16 @@ export function structureAt(state: GameState, x: number, y: number): Structure |
 }
 
 export function unitAt(state: GameState, x: number, y: number): Unit | undefined {
-  return state.units.find((u) => u.x === x && u.y === y);
+  return state.units.find((u) => covers(u, x, y));
 }
 
 export function unitById(state: GameState, id: number): Unit | undefined {
   return state.units.find((u) => u.id === id);
 }
 
-export function dist(a: Point, b: Point): number {
-  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+/** Grid distance between the nearest tiles of two things (units may cover several tiles). */
+export function dist(a: Placed, b: Placed): number {
+  return gridDist(a, b);
 }
 
 export function isEnemy(state: GameState, a: number, b: number): boolean {
@@ -125,7 +127,16 @@ export function ownNexuses(state: GameState, playerId: number): Structure[] {
 }
 
 export function canStand(state: GameState, def: UnitDef, x: number, y: number): boolean {
-  return inBounds(state, x, y) && moveCost(terrainAt(state, x, y), def.moveType) !== Infinity;
+  return footprint({ x, y, defId: def.id }).every((p) => inBounds(state, p.x, p.y) && moveCost(terrainAt(state, p.x, p.y), def.moveType) !== Infinity);
+}
+
+/** Whether a unit of `def` could stand with its anchor at (x, y): passable and no other unit in the way. */
+export function fits(state: GameState, def: UnitDef, x: number, y: number, ignoreId?: number): boolean {
+  if (!canStand(state, def, x, y)) return false;
+  return footprint({ x, y, defId: def.id }).every((p) => {
+    const u = unitAt(state, p.x, p.y);
+    return !u || u.id === ignoreId;
+  });
 }
 
 /** Tiles where a player may place a summoned unit: on or next to an owned Nexus. */
@@ -140,7 +151,7 @@ export function summonTiles(state: GameState, playerId: number, def: UnitDef): P
       const k = idx(state, x, y);
       if (seen.has(k)) continue;
       seen.add(k);
-      if (!unitAt(state, x, y) && canStand(state, def, x, y)) out.push({ x, y });
+      if (fits(state, def, x, y)) out.push({ x, y });
     }
   }
   return out;
@@ -153,10 +164,11 @@ export function summonTiles(state: GameState, playerId: number, def: UnitDef): P
 export function canTarget(state: GameState, attacker: Unit, from: Point, target: Unit, vis?: Uint8Array): boolean {
   if (!isEnemy(state, attacker.owner, target.owner)) return false;
   const a = unitStats(state, attacker);
-  const d = dist(from, target);
+  const at = { x: from.x, y: from.y, defId: attacker.defId };
+  const d = dist(at, target);
   if (d < a.minRange || d > a.maxRange) return false;
   if (hasAbility(state, target, 'stealth') && d > 1) return false;
-  if (!hasLineOfSight(state, from, target, a.moveType === 'flying')) return false;
+  if (!hasLineOfSight(state, at, target, a.moveType === 'flying')) return false;
   if (state.fog) {
     const team = state.players[attacker.owner].team;
     if (!canSee(state, team, target, vis ?? visibleTiles(state, team), { at: from, r: visionRadius(state, attacker, from) })) return false;
@@ -174,7 +186,7 @@ export function healTargets(state: GameState, unit: Unit, from: Point): Unit[] {
   if (!hasAbility(state, unit, 'heal')) return [];
   const range = Math.max(1, unitStats(state, unit).maxRange);
   return state.units.filter(
-    (t) => t.id !== unit.id && !isEnemy(state, unit.owner, t.owner) && t.hp < MAX_HP && dist(from, t) >= 1 && dist(from, t) <= range,
+    (t) => t.id !== unit.id && !isEnemy(state, unit.owner, t.owner) && t.hp < maxHpOf(t) && dist({ ...from, defId: unit.defId }, t) >= 1 && dist({ ...from, defId: unit.defId }, t) <= range,
   );
 }
 
@@ -211,7 +223,7 @@ export function capturesInstantly(unit: Unit): boolean {
 }
 
 /** The capture under way on a structure, if its unit is still standing on it. */
-export function captureProgress(state: GameState, s: Structure): { unitId: number; owner: number } | null {
+export function captureProgress(state: GameState, s: Structure): NonNullable<Structure['capturing']> | null {
   const c = s.capturing;
   if (!c) return null;
   const u = state.units.find((x) => x.id === c.unitId);
@@ -220,7 +232,7 @@ export function captureProgress(state: GameState, s: Structure): { unitId: numbe
 
 export function canCaptureAt(state: GameState, unit: Unit, at: Point): boolean {
   const def = getDef(unit.defId);
-  // Champions capture outright; any regular army unit can capture over two turns (jungle monsters cannot).
+  // Champions capture outright; any regular army unit can capture over three turns (jungle monsters cannot).
   if (!def.abilities.includes('capture') && (def.region === 'neutral' || state.players[unit.owner]?.kind === 'jungle')) return false;
   const s = structureAt(state, at.x, at.y);
   if (!s) return false;
@@ -302,10 +314,10 @@ export function ultUsefulHere(state: GameState, unit: Unit, from: Point): boolea
   const u = getDef(unit.defId).ult;
   if (!u || !ultReady(unit)) return false;
   const area = ultArea(state, unit, from);
-  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  const inArea = (p: Point) => area.some((a) => dist(a, p) === 0);
   if (u.kind === 'quake' || u.kind === 'volley') return state.units.some((t) => isEnemy(state, unit.owner, t.owner) && inArea(t));
   if (u.kind === 'mend') {
-    const hurt = state.units.some((t) => !isEnemy(state, unit.owner, t.owner) && (t.id === unit.id ? unit.hp < MAX_HP : inArea(t) && t.hp < MAX_HP));
+    const hurt = state.units.some((t) => !isEnemy(state, unit.owner, t.owner) && (t.id === unit.id ? unit.hp < maxHpOf(unit) : inArea(t) && t.hp < maxHpOf(t)));
     return hurt || (!!u.pulse && state.units.some((t) => isEnemy(state, unit.owner, t.owner) && inArea(t)));
   }
   return false;

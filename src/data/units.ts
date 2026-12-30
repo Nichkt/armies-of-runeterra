@@ -167,7 +167,7 @@ const NEUTRAL = roster('neutral', [
   [5, 'Gromp', 'monster', 'A giant toad. It just wants to be left alone.', { statTier: 6, shape: 'blob', abilities: ['regenerate'] }],
   [7, 'Rift Herald', 'monster', 'A Void-touched beast that charges straight through walls.', { statTier: 9, shape: 'bug', abilities: ['charge', 'pierce', 'demolish'] }],
   [9, 'Elemental Drake', 'titan', 'A drake infused with raw elemental power.', { statTier: 11, shape: 'dragon', moveType: 'flying' }],
-  [11, 'Baron Nashor', 'titan', 'A colossal Void serpent and the most powerful creature on the field.', { statTier: 13, shape: 'serpent', abilities: ['splash', 'magic'], cost: 300 }],
+  [11, 'Baron Nashor', 'titan', 'A colossal Void serpent and the most powerful creature on the field.', { statTier: 13, shape: 'serpent', abilities: ['splash', 'magic'], cost: 300, size: 2, hp: 40 }],
 ]);
 
 export const REGION_UNITS: Record<RegionId, UnitDef[]> = {
@@ -205,7 +205,7 @@ export const ABILITY_INFO: Record<Ability, { name: string; text: string }> = {
   undying: { name: 'Undying', text: 'The first time it would die, it survives with 1 HP instead.' },
   spellShield: { name: 'Spell Shield', text: 'Takes half damage from Magic attacks.' },
   splash: { name: 'Splash', text: 'Its attacks also deal half damage to enemies adjacent to the target.' },
-  capture: { name: 'Capture', text: 'Champions claim a Nexus, Turret or Inhibitor at once by ending their move there. Regular units can capture too, but it takes two turns: the structure falls at the start of your next turn if the unit is still standing on it.' },
+  capture: { name: 'Capture', text: 'Champions claim a Nexus, Turret or Inhibitor at once by ending their move there. Regular units can capture too, but it takes three turns: the structure falls at the start of your second turn after they begin, if the unit is still standing on it.' },
   heal: { name: 'Mend', text: 'Can heal an adjacent ally for 3 HP instead of attacking.' },
   lifesteal: { name: 'Lifesteal', text: 'Heals for a third of the damage it deals.' },
   magic: { name: 'Magic', text: 'Ignores terrain cover.' },

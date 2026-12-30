@@ -1,5 +1,6 @@
 import { rankOf } from '../core/stats';
 import { captureProgress } from '../core/queries';
+import { covers, gridDist, maxHpOf, sizeOf } from '../core/footprint';
 import type { GameEvent, GameState, Point, Unit, UnitDef } from '../core/types';
 import { canSee, isConcealed, teamOf, visibleTiles } from '../core/vision';
 import { getDef } from '../data/units';
@@ -303,7 +304,10 @@ export class Renderer {
     if (teamOf(this.state, v.owner) === this.viewerTeam) return true;
     const x = Math.round(v.x);
     const y = Math.round(v.y);
-    if (!this.vis[y * this.state.width + x]) return false;
+    const s = sizeOf(v);
+    let seen = false;
+    for (let dy = 0; dy < s && !seen; dy++) for (let dx = 0; dx < s && !seen; dx++) seen = !!this.vis[(y + dy) * this.state.width + x + dx];
+    if (!seen) return false;
     const u = this.state.units.find((q) => q.id === v.id);
     if (u && u.x === x && u.y === y && isConcealed(this.state, u)) return this.seen.has(u.id);
     return true;
@@ -664,9 +668,15 @@ export class Renderer {
     await this.tween(this.ms(ms), (t) => (v.flash = 1 - t));
   }
 
+  /** Screen centre of a unit's footprint (between the four tiles of Baron's lair). */
+  private centerOf(v: { x: number; y: number; defId: string }): { x: number; y: number } {
+    const h = (sizeOf(v) - 1) / 2;
+    return this.board.center(v.x + h, v.y + h);
+  }
+
   private async die(v: VisualUnit): Promise<void> {
     const def = getDef(v.defId);
-    const c = this.board.center(v.x, v.y);
+    const c = this.centerOf(v);
     const seed = ++this.fxSeed;
     const dir = this.facing.get(v.id) ?? 1;
     switch (deathStyle(def)) {
@@ -948,7 +958,7 @@ export class Renderer {
     const dir = this.facing.get(v.id) ?? 1;
     const body = bodyHeight(def);
     const mend = def.ult?.kind === 'mend';
-    const victims = mend ? [] : [...this.units.values()].filter((u) => u !== v && u.owner !== v.owner && e.area.some((p) => p.x === u.x && p.y === u.y));
+    const victims = mend ? [] : [...this.units.values()].filter((u) => u !== v && u.owner !== v.owner && e.area.some((p) => covers(u, p.x, p.y)));
     // Charge-up: the champion glows while energy gathers.
     const charge = this.ms(360);
     this.spawnFx(chargeFx(cc, color, ++this.fxSeed), charge * 1.4);
@@ -1101,8 +1111,8 @@ export class Renderer {
     this.face(v.id, e.to.x - e.from.x, e.to.y - e.from.y);
     if (tv && !e.mend) this.face(tv.id, e.from.x - e.to.x, e.from.y - e.to.y);
     const board = this.board;
-    const fromC = board.center(e.from.x, e.from.y);
-    const toC = board.center(e.to.x, e.to.y);
+    const fromC = this.centerOf({ ...e.from, defId: v.defId });
+    const toC = tv ? this.centerOf({ ...e.to, defId: tv.defId }) : board.center(e.to.x, e.to.y);
     const a = { x: fromC.x, y: fromC.y - bodyHeight(def) };
     const b = { x: toC.x, y: toC.y - bodyHeight(tv ? getDef(tv.defId) : def) * 0.8 };
     const scale = fxScale(def);
@@ -1113,7 +1123,7 @@ export class Renderer {
     const ux = dx / len;
     const uy = dy / len;
     const dir = dx >= 0 ? 1 : -1;
-    const adjacent = Math.abs(e.to.x - e.from.x) + Math.abs(e.to.y - e.from.y) <= 1;
+    const adjacent = gridDist({ ...e.from, defId: v.defId }, tv ? { ...e.to, defId: tv.defId } : e.to) <= 1;
     const melee = isMelee(look.style) && adjacent;
     const hop = look.style === 'smash' ? 12 : look.style === 'heavy' ? 5 : 0;
     const reach = Math.min(len * 0.42, 30);
@@ -1357,12 +1367,13 @@ export class Renderer {
     // Team bases under every unit.
     const shown = [...this.units.values()].filter((v) => this.unitShown(v));
     for (const v of shown) {
-      const c = board.center(v.x, v.y);
+      const c = this.centerOf(v);
+      const big = sizeOf(v);
       const col = state.players[v.owner]?.color ?? '#888';
       ctx.save();
       ctx.globalAlpha = v.alpha;
       ctx.translate(c.x + v.ox, c.y + v.oy);
-      ctx.scale(1, this.board.flat);
+      ctx.scale(big * (big > 1 ? 1.2 : 1), this.board.flat * big * (big > 1 ? 1.2 : 1));
       ctx.beginPath();
       ctx.arc(0, 0, 19, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(0,0,0,0.32)';
@@ -1394,7 +1405,7 @@ export class Renderer {
           drawStructure(ctx, s.kind, s.owner === null ? null : state.players[s.owner].color, c.x, c.y, t, state.theme);
           if (dim) ctx.filter = 'none';
           const cap = s.capturing && !dim ? captureProgress(state, s) : null;
-          if (cap) this.drawCaptureProgress(ctx, c, state.players[cap.owner]?.color ?? '#c8aa6e', t);
+          if (cap) this.drawCaptureProgress(ctx, c, state.players[cap.owner]?.color ?? '#c8aa6e', t, 3 - (cap.left ?? 1));
         },
       });
     }
@@ -1425,7 +1436,7 @@ export class Renderer {
     const cx = state.width / 2;
     const cy = state.height / 2;
     for (const v of shown) {
-      items.push({ depth: board.center(v.x, v.y).y + 0.6 * (board.th / 2), draw: () => this.drawUnit(v, t, cx, cy) });
+      items.push({ depth: this.centerOf(v).y + 0.6 * (board.th / 2) * sizeOf(v), draw: () => this.drawUnit(v, t, cx, cy) });
     }
     items.sort((a, b) => a.depth - b.depth);
     for (const it of items) it.draw();
@@ -1528,8 +1539,8 @@ export class Renderer {
     }
   }
 
-  /** A half-claimed structure: a ring filled halfway in the capturer's colour and a raised pennant. */
-  private drawCaptureProgress(ctx: CanvasRenderingContext2D, c: { x: number; y: number }, color: string, t: number): void {
+  /** A structure being claimed: a ring filled by thirds in the capturer's colour and a raised pennant. */
+  private drawCaptureProgress(ctx: CanvasRenderingContext2D, c: { x: number; y: number }, color: string, t: number, done: number): void {
     const f = this.board.flat;
     const r = 30;
     ctx.save();
@@ -1544,7 +1555,7 @@ export class Renderer {
     ctx.shadowColor = color;
     ctx.shadowBlur = 8 + Math.sin(t / 220) * 4;
     ctx.beginPath();
-    ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2);
+    ctx.arc(0, 0, r, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * done) / 3);
     ctx.stroke();
     ctx.restore();
     // Pennant on a pole, fluttering.
@@ -1573,8 +1584,8 @@ export class Renderer {
     ctx.fillStyle = '#fff3c4';
     ctx.strokeStyle = 'rgba(0,0,0,0.8)';
     ctx.lineWidth = 3;
-    ctx.strokeText('1/2', px, py + 9);
-    ctx.fillText('1/2', px, py + 9);
+    ctx.strokeText(`${done}/3`, px, py + 9);
+    ctx.fillText(`${done}/3`, px, py + 9);
     ctx.restore();
   }
 
@@ -1582,7 +1593,9 @@ export class Renderer {
     const { ctx, state, board } = this;
     const def = getDef(v.defId);
     const col = state.players[v.owner]?.color ?? '#888';
-    const c = board.center(v.x, v.y);
+    const c = this.centerOf(v);
+    // Multi-tile monsters (Baron) are drawn to fill their lair.
+    const grow = sizeOf(v) > 1 ? 1.75 : 1;
     let dir = this.facing.get(v.id);
     if (dir === undefined) {
       dir = board.screenDx(cx - v.x, cy - v.y) >= 0 ? 1 : -1;
@@ -1635,7 +1648,7 @@ export class Renderer {
     // Spin reads as the sprite turning edge-on and back.
     const turn = v.spin ? Math.cos(v.spin) : 1;
     const sx = dir * v.scale * (1 - v.sq * 0.5) * (Math.abs(turn) < 0.15 ? Math.sign(turn || 1) * 0.15 : turn);
-    ctx.scale(sx, breathe * v.scale * (1 + v.sq));
+    ctx.scale(sx * grow, breathe * v.scale * (1 + v.sq) * grow);
     ctx.drawImage(img, -ANCHOR_X, -ANCHOR_Y, SPRITE_W, SPRITE_H);
     if (v.flash > 0) {
       ctx.globalAlpha = v.alpha * v.flash * (v.flashColor === 'red' ? 0.7 : 1);
@@ -1680,14 +1693,15 @@ export class Renderer {
     }
     if ((v.stunned || v.shield > 0) && v.alpha > 0.5) drawStatus(ctx, { x: c.x + v.ox, y: c.y + v.oy }, bodyHeight(def), t, v.stunned, v.shield);
     const hp = Math.round(v.hp);
-    if (hp < 10) {
-      const bx = c.x + 15;
+    const max = maxHpOf(v);
+    if (hp < max || max > 10) {
+      const bx = c.x + 15 * grow;
       const by = c.y - 4;
       ctx.save();
       ctx.globalAlpha = v.alpha;
       ctx.beginPath();
-      ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
-      ctx.fillStyle = hp <= 3 ? '#b32a20' : '#1d1a16';
+      ctx.arc(bx, by, hp >= 10 ? 9.5 : 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = hp <= max * 0.3 ? '#b32a20' : '#1d1a16';
       ctx.fill();
       ctx.lineWidth = 1.6;
       ctx.strokeStyle = col;

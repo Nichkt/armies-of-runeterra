@@ -1,5 +1,6 @@
 import { getDef } from '../data/units';
 import { hasAbility } from './stats';
+import { footprint, gridDist, nearestTile, type Placed } from './footprint';
 import type { GameState, Point, Unit } from './types';
 
 /** Tiles a Turret can shoot at the start of its owner's turn. */
@@ -8,7 +9,7 @@ export const TURRET_DAMAGE = 3;
 
 const STRUCTURE_SIGHT = { nexus: 3, village: 3, hexgate: 2 } as const;
 
-const manhattan = (a: Point, b: Point) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+const manhattan = gridDist;
 
 /** Tiles crossed by the straight line between two tile centres, excluding both ends. */
 export function lineTiles(a: Point, b: Point): Point[] {
@@ -31,9 +32,12 @@ export function lineTiles(a: Point, b: Point): Point[] {
 }
 
 /** Mountains block ranged attacks for anything that isn't flying. Adjacent attacks always connect. */
-export function hasLineOfSight(state: GameState, from: Point, to: Point, flying = false): boolean {
+export function hasLineOfSight(state: GameState, from: Placed, to: Placed, flying = false): boolean {
   if (flying || manhattan(from, to) <= 1) return true;
-  return !lineTiles(from, to).some((p) => state.terrain[p.y * state.width + p.x] === 'mountain');
+  // Big units: sight runs between the closest tiles of the two footprints.
+  const b = nearestTile(to, from);
+  const a = nearestTile(from, b);
+  return !lineTiles(a, b).some((p) => state.terrain[p.y * state.width + p.x] === 'mountain');
 }
 
 export function teamOf(state: GameState, player: number): number {
@@ -59,7 +63,7 @@ export function visibleTiles(state: GameState, team: number): Uint8Array {
       for (let x = Math.max(0, c.x - span); x <= Math.min(state.width - 1, c.x + span); x++) vis[y * state.width + x] = 1;
     }
   };
-  for (const u of state.units) if (teamOf(state, u.owner) === team) mark(u, visionRadius(state, u));
+  for (const u of state.units) if (teamOf(state, u.owner) === team) for (const p of footprint(u)) mark(p, visionRadius(state, u));
   for (const s of state.structures) if (s.owner !== null && teamOf(state, s.owner) === team) mark(s, STRUCTURE_SIGHT[s.kind]);
   for (const w of state.wards ?? []) if (w.team === team && w.until >= state.round) mark(w, 4);
   return vis;
@@ -79,7 +83,7 @@ export function canSee(state: GameState, team: number, u: Unit, vis: Uint8Array,
   if (teamOf(state, u.owner) === team) return true;
   if (!state.fog) return true;
   const inExtra = !!extra && manhattan(extra.at, u) <= extra.r;
-  if (!vis[u.y * state.width + u.x] && !inExtra) return false;
+  if (!footprint(u).some((p) => vis[p.y * state.width + p.x]) && !inExtra) return false;
   if (!isConcealed(state, u)) return true;
   if (extra && manhattan(extra.at, u) <= 1) return true;
   return state.units.some((o) => teamOf(state, o.owner) === team && manhattan(o, u) <= 1);

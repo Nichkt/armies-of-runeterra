@@ -39,6 +39,10 @@ export interface Opts {
   cost?: number;
   title?: string;
   ult?: Ultimate;
+  /** Tiles per side (2 = a 2x2 monster). */
+  size?: number;
+  /** Maximum HP (default 10). */
+  hp?: number;
 }
 
 function slug(name: string): string {
@@ -77,6 +81,8 @@ export function makeUnit(region: RegionId, tier: number, name: string, archetype
     lore,
     ...(o.title ? { title: o.title } : {}),
     ...(o.ult ? { ult: o.ult } : {}),
+    ...(o.size ? { size: o.size } : {}),
+    ...(o.hp ? { maxHp: o.hp } : {}),
   };
 }
 

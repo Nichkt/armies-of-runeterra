@@ -1,6 +1,7 @@
 import { moveCost } from '../data/terrain';
 import { unitMoveCost, unitStats } from './stats';
 import { idx, inBounds, isEnemy, structureAt, terrainAt, unitAt } from './queries';
+import { footprint, sizeOf } from './footprint';
 import type { GameState, MoveType, Point, Unit } from './types';
 
 export interface ReachNode {
@@ -21,6 +22,7 @@ const DIRS = [
 /** Dijkstra within the unit's move budget. Enemy units block; allies can be passed through. */
 function explore(state: GameState, unit: Unit): ReachMap {
   const st = unitStats(state, unit);
+  const big = sizeOf(unit) > 1;
   const start = idx(state, unit.x, unit.y);
   const best: ReachMap = new Map([[start, { cost: 0, prev: -1 }]]);
   const open: number[] = [start];
@@ -35,12 +37,24 @@ function explore(state: GameState, unit: Unit): ReachMap {
       const nx = cx + dx;
       const ny = cy + dy;
       if (!inBounds(state, nx, ny)) continue;
-      const step = unitMoveCost(st.region, st.moveType, terrainAt(state, nx, ny));
-      if (step === Infinity) continue;
+      let step = 0;
+      let blocked = false;
+      // A big unit's whole footprint must fit: it pays for its worst tile and can't squeeze past enemies.
+      for (const p of big ? footprint({ x: nx, y: ny, defId: unit.defId }) : [{ x: nx, y: ny }]) {
+        if (!inBounds(state, p.x, p.y)) {
+          blocked = true;
+          break;
+        }
+        step = Math.max(step, unitMoveCost(st.region, st.moveType, terrainAt(state, p.x, p.y)));
+        const occ = unitAt(state, p.x, p.y);
+        if (step === Infinity || (occ && isEnemy(state, occ.owner, unit.owner))) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
       const nc = c + step;
       if (nc > st.move) continue;
-      const occ = unitAt(state, nx, ny);
-      if (occ && isEnemy(state, occ.owner, unit.owner)) continue;
       const k = idx(state, nx, ny);
       const prior = best.get(k);
       if (!prior || nc < prior.cost) {
@@ -68,9 +82,11 @@ export function reachable(state: GameState, unit: Unit): ReachMap {
       if (!best.has(k)) best.set(k, { cost: move, prev: start, teleport: true });
     }
   }
+  const st = unitStats(state, unit);
   for (const k of [...best.keys()]) {
-    const occ = unitAt(state, k % state.width, Math.floor(k / state.width));
-    if (occ && occ.id !== unit.id) best.delete(k);
+    const x = k % state.width;
+    const y = Math.floor(k / state.width);
+    if (footprint({ x, y, defId: unit.defId }).some((p) => !inBounds(state, p.x, p.y) || (unitAt(state, p.x, p.y) ?? unit).id !== unit.id || unitMoveCost(st.region, st.moveType, terrainAt(state, p.x, p.y)) === Infinity)) best.delete(k);
   }
   return best;
 }

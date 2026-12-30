@@ -7,7 +7,9 @@ import { moveCost } from '../data/terrain';
 export const RANK_XP = [3, 7, 12];
 export const MAX_DRAKES = 4;
 export const DRAKE_ATTACK = 0.08;
-export const BARON_TURNS = 3;
+/** Hand of Baron (permanent once earned): attack multiplier bonus and armour. */
+export const BARON_ATTACK = 0.2;
+export const BARON_ARMOUR = 1;
 
 export interface Stats {
   attack: number;
@@ -45,7 +47,7 @@ export function unitItems(state: GameState, unit: Unit): string[] {
 /** Team-wide attack multiplier from jungle buffs. */
 export function buffAttack(p: Player | undefined): number {
   if (!p) return 1;
-  return 1 + Math.min(MAX_DRAKES, p.drakes ?? 0) * DRAKE_ATTACK + ((p.baron ?? 0) > 0 ? 0.2 : 0);
+  return 1 + Math.min(MAX_DRAKES, p.drakes ?? 0) * DRAKE_ATTACK + ((p.baron ?? 0) > 0 ? BARON_ATTACK : 0);
 }
 
 /** Effective stats: base unit, rank, champion items and jungle buffs. Position-dependent passives live in combat. */
@@ -54,7 +56,7 @@ export function unitStats(state: GameState, unit: Unit): Stats {
   const p = state.players[unit.owner];
   const rank = rankOf(unit);
   let atkMul = (1 + 0.1 * rank) * buffAttack(p);
-  let defense = def.defense + 0.5 * rank + ((p?.baron ?? 0) > 0 ? 1 : 0);
+  let defense = def.defense + 0.5 * rank + ((p?.baron ?? 0) > 0 ? BARON_ARMOUR : 0);
   let move = def.move;
   let maxRange = def.maxRange;
   let ultPower = def.ult?.power ?? 0;

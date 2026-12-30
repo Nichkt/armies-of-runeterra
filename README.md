@@ -28,7 +28,7 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 - **Turn:** collect mana from your structures (halved if an enemy unit stands on one), then move and act with each unit, summon units at your Nexuses, and end your turn.
 - **Champions:** in champ select, each player picks one of the two champions from their regions (22 in all). Each champion has a signature kit and an **ultimate** (R) with a cooldown. Ultimates hit hard and look it: a charge-up, a full-screen splash, shockwaves and screen shake. Many have extra effects: **stun** (the target loses its next turn and can't counter-attack), **shield** (absorbs damage until your next turn), **drain** (heal for the damage dealt), **reset** (a kill refunds the cooldown), poison, line beams (Lux, Azir) and multi-target volleys (Ahri). Every champion has its own cinematic ultimate: the screen darkens and letterboxes, then e.g. Garen's sword falls from the sky, Jinx's rocket arcs across the map and Thresh's box springs shut.
 - **Start:** every player begins with their champion and owns the closest Nexus within 6 tiles, so they can summon from turn one.
-- **Capturing:** champions capture structures instantly. Regular units can capture too, but it takes two turns: the structure falls at the start of your next turn if the unit is still standing on it (a pennant and half ring mark it). If your champion falls, you can summon them again.
+- **Capturing:** champions capture structures instantly. Regular units can capture too, but it takes three turns: the structure falls at the start of your second turn after the capture begins, if the unit is still standing on it (a pennant and a ring that fills by thirds mark it). If your champion falls, you can summon them again.
 - **Second champion:** once a region's mastery ladder is complete (level 11 for a single region, 10 with two), that region's other champion can be summoned as a second champion, one at a time. Items stay on your main champion.
 - **Plants:** Honeyfruit (heal), Blast Cones (damage adjacent enemies) and Scryer's Blooms (shield and vision) are used by any unit that ends its move on them, and they regrow after 4 rounds. They can be switched off in setup.
 - **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other. A **single-region** army can reach level 11 and summon its final unit; a two-region army caps at 10.
@@ -37,7 +37,7 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 - **Items:** buy up to 3 items for your champion from the Shop (B). The champion must be at or next to a Nexus you own, or dead. Items are kept through death.
 - **Ranks:** units earn XP by fighting and rank up at 3, 7 and 12 XP. Each rank gives +10% attack and +0.5 armour.
 - **Region passives:** each region gives a bonus, for example Piltover +2 income, Zaun poison, Bilgewater bounties and Demacia formations.
-- **Jungle (optional):** neutral camps fight back when attacked. Killing the Drake gives a stacking attack bonus, Baron gives a team buff for 3 turns, and the Rift Herald joins you and can Demolish structures.
+- **Jungle (optional):** neutral camps fight back when attacked. Killing the Drake gives 60 gold and a stacking attack bonus. Baron Nashor is a 40 HP monster whose lair covers 2×2 tiles; slaying him grants Hand of Baron (+20% attack, +1 armour for your whole army) for the rest of the game, or 100 gold if you already have it. Camps only heal once no summoner unit is within 3 tiles, and the Rift Herald joins you and can Demolish structures.
 - **Fog of war (optional):** vision is shared within a team, and forests act as brush. Mountains block ranged line of sight except for flyers.
 - **Undo:** Ctrl+Z takes back plain moves that revealed nothing new.
 - **Random maps** and 5 extra themes (including Bandle and Icathia), with weather, a day/night cycle, a minimap, ult splash art, synthesized sound effects and an announcer voice (all toggleable in the menu). A **Tutorial** on the title screen walks through the basics.
@@ -55,7 +55,7 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | Enter | Ready units: highlight units that haven't acted |
 | F | Fortify the selected unit (fits the map if none is selected) |
 | W | Wait after moving (otherwise pans up) |
-| C | Capture after moving onto a structure (instant for champions, 2 turns for other units) |
+| C | Capture after moving onto a structure (instant for champions, 3 turns for other units) |
 | R | Cast your champion's ultimate |
 | S | Summon menu |
 | E | End turn (warns if units are idle or your gold could still summon something) |
@@ -99,7 +99,7 @@ The graphics follow *Armies of Gielinor*'s look: a raised isometric board floati
 
 ## Audio credits
 
-**Music:** twenty tracks from [Riot Games Music, *Sessions: Diana*](https://www.youtube.com/watch?v=mtv8WkYyK0s), part of Riot's [Creator-Safe](https://www.riotgames.com/en/riot-music-creator-safe-guidelines) collection: *Elysian* and *Last Time* (Laxcity), *Forest Lullaby* and *Space Immersion* (BIDØ), *Hyperion's Tale.* and *Polaris.* (chromonicci), *Fragments* (Idealism), *Space Birds* and *Floral Cosmos* (Gemp), *Phases of my Life* and *Moonlight* (Sofasound), *Lunarize* and *Melt* (goosetaf), *Moonphaze* (suteki), *Knowhere* (Gill Chang), *Ever Fall* (Toyko), *Macrocosm* (Forhill), *Cosmos* (Dilip x Otxhello), *High Tide* (Kupla) and *Solar System* (Engelwood). The tracks play in shuffled order. The music can be turned off with the ♪ button on the title screen, or in the in-game Menu, which also sets the volume.
+**Music:** twenty tracks from [Riot Games Music, *Sessions: Diana*](https://www.youtube.com/watch?v=mtv8WkYyK0s), part of Riot's [Creator-Safe](https://www.riotgames.com/en/riot-music-creator-safe-guidelines) collection: *Elysian* and *Last Time* (Laxcity), *Forest Lullaby* and *Space Immersion* (BIDØ), *Hyperion's Tale.* and *Polaris.* (chromonicci), *Fragments* (Idealism), *Space Birds* and *Floral Cosmos* (Gemp), *Phases of my Life* and *Moonlight* (Sofasound), *Lunarize* and *Melt* (goosetaf), *Moonphaze* (suteki), *Knowhere* (Gill Chang), *Ever Fall* (Toyko), *Macrocosm* (Forhill), *Cosmos* (Dilip x Otxhello), *High Tide* (Kupla) and *Solar System* (Engelwood). The tracks play in shuffled order, and all of them are loudness-normalized to the same level (−16 LUFS). The music can be turned off with the ♪ button on the title screen, or in the in-game Menu, which also sets the volume.
 
 **Sound effects:** royalty-free clips from [Pixabay](https://pixabay.com/sound-effects/) under the [Pixabay Content License](https://pixabay.com/service/license-summary/), trimmed and loudness-matched. Clicks and footsteps are still synthesized in WebAudio, and every clip falls back to a synthesized version if it can't load.
 

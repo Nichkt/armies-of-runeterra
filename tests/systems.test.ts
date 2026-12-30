@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { gainXp, resolveAttack } from '../src/core/combat';
 import { applyCommand, beginTurn, createGame } from '../src/core/game';
-import { jungleReward } from '../src/core/jungle';
+import { BARON, BARON_BOUNTY, DRAKE_BOUNTY, jungleReward, jungleRound } from '../src/core/jungle';
 import { BLAST_DAMAGE, HONEY_HEAL, PLANT_REGROW, plantRound, SCRYER_SHIELD } from '../src/core/plants';
-import { ALLEGIANCE_PER_LEVEL, allegianceCap, allegianceLevel, idx, incomeFor, PILTOVER_BONUS, summonOptions, summonTiles } from '../src/core/queries';
+import { ALLEGIANCE_PER_LEVEL, allegianceCap, allegianceLevel, attackTargets, idx, incomeFor, maxHpOf, PILTOVER_BONUS, summonOptions, summonTiles, unitAt } from '../src/core/queries';
+import { reachable } from '../src/core/pathfinding';
 import { championsFor } from '../src/data/champions';
 import { getDef } from '../src/data/units';
 import { rankOf, unitStats } from '../src/core/stats';
@@ -128,9 +129,57 @@ describe('jungle', () => {
     expect(j).toBeGreaterThan(0);
     const drake = place(s, j, 'neutral-elemental-drake', 1, 1);
     const events: GameEvent[] = [];
+    const gold = s.players[0].mana;
     jungleReward(s, drake, 0, events);
     expect(s.players[0].drakes).toBe(1);
+    expect(s.players[0].mana).toBe(gold + DRAKE_BOUNTY);
     expect(events.some((e) => e.type === 'buff')).toBe(true);
+  });
+
+  it('Baron Nashor is a 40 HP monster covering a 2x2 lair', () => {
+    const s = duel({ jungle: true });
+    const baron = s.units.find((u) => u.defId === BARON)!;
+    expect(baron.hp).toBe(40);
+    expect(maxHpOf(baron)).toBe(40);
+    for (const [dx, dy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) expect(unitAt(s, baron.x + dx, baron.y + dy)).toBe(baron);
+    // Units can strike it from next to any of its four tiles.
+    clear(s);
+    s.units = [baron];
+    baron.x = 4;
+    baron.y = 4;
+    const knight = place(s, 0, 'demacia-militia', 6, 5);
+    expect(attackTargets(s, knight, knight, false).map((t) => t.id)).toEqual([baron.id]);
+    // Nothing can stand on the lair.
+    expect(reachable(s, knight).has(idx(s, 5, 5))).toBe(false);
+  });
+
+  it('a hurt Baron only heals once no summoner unit is nearby', () => {
+    const s = duel({ jungle: true });
+    clear(s);
+    const j = s.players.findIndex((p) => p.kind === 'jungle');
+    const baron = place(s, j, BARON, 4, 4);
+    baron.hp = 25;
+    const archer = place(s, 0, 'demacia-militia', 7, 5);
+    jungleRound(s, []);
+    expect(baron.hp).toBe(25);
+    archer.x = 9;
+    jungleRound(s, []);
+    expect(baron.hp).toBe(40);
+  });
+
+  it('slaying Baron grants Hand of Baron for the rest of the game, then gold', () => {
+    const s = duel({ jungle: true });
+    clear(s);
+    const j = s.players.findIndex((p) => p.kind === 'jungle');
+    const grunt = place(s, 0, 'demacia-militia', 1, 1);
+    const base = unitStats(s, grunt);
+    jungleReward(s, place(s, j, BARON, 4, 4), 0, []);
+    for (let i = 0; i < 12; i++) applyCommand(s, { type: 'endTurn' });
+    expect(unitStats(s, grunt).attack).toBeCloseTo(base.attack * 1.2);
+    expect(unitStats(s, grunt).defense).toBe(base.defense + 1);
+    const gold = s.players[0].mana;
+    jungleReward(s, place(s, j, BARON, 4, 4), 0, []);
+    expect(s.players[0].mana).toBe(gold + BARON_BOUNTY);
   });
 
   it('Rift Herald demolishes an adjacent enemy Turret', () => {
@@ -249,7 +298,7 @@ describe('plants', () => {
 });
 
 describe('capturing and second champions', () => {
-  it('regular units take two turns to capture; champions take one', () => {
+  it('regular units take three turns to capture; champions take one', () => {
     const s = duel();
     clear(s);
     s.structures = [{ x: 3, y: 3, kind: 'village', owner: null }, { x: 6, y: 6, kind: 'village', owner: null }];
@@ -259,11 +308,13 @@ describe('capturing and second champions', () => {
     s.current = 0;
     expect(applyCommand(s, { type: 'unit', unitId: militia.id, dest: { x: 3, y: 3 }, action: { kind: 'capture' } }).ok).toBe(true);
     expect(s.structures[0].owner).toBeNull();
-    expect(s.structures[0].capturing).toEqual({ unitId: militia.id, owner: 0 });
+    expect(s.structures[0].capturing).toMatchObject({ unitId: militia.id, owner: 0 });
     expect(applyCommand(s, { type: 'unit', unitId: garen.id, dest: { x: 6, y: 6 }, action: { kind: 'capture' } }).ok).toBe(true);
     expect(s.structures[1].owner).toBe(0);
-    applyCommand(s, { type: 'endTurn' });
-    expect(s.structures[0].owner).toBeNull();
+    for (let i = 0; i < 3; i++) {
+      applyCommand(s, { type: 'endTurn' });
+      expect(s.structures[0].owner).toBeNull();
+    }
     const events = applyCommand(s, { type: 'endTurn' }).events;
     expect(s.structures[0].owner).toBe(0);
     expect(s.structures[0].capturing).toBeUndefined();

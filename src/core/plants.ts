@@ -1,5 +1,5 @@
 import { applyDamage } from './combat';
-import { dist, isEnemy, log, MAX_HP } from './queries';
+import { dist, isEnemy, log, maxHpOf } from './queries';
 import { teamOf } from './vision';
 import { getDef } from '../data/units';
 import type { GameEvent, GameState, Plant, PlantKind, Point, Unit } from './types';
@@ -33,7 +33,7 @@ export function planPlants(state: GameState, starts: Point[]): Plant[] {
   const { width: w, height: h } = state;
   const blocked = (p: Point) =>
     state.structures.some((s) => dist(s, p) < 2) ||
-    state.units.some((u) => u.x === p.x && u.y === p.y) ||
+    state.units.some((u) => dist(u, p) === 0) ||
     (state.camps ?? []).some((c) => dist(c, p) < 2) ||
     starts.some((s) => dist(s, p) < 3);
   const ok: Point[] = [];
@@ -68,7 +68,7 @@ export function planPlants(state: GameState, starts: Point[]): Plant[] {
 export function plantWouldTrigger(state: GameState, unit: Unit, at: Point): Plant | undefined {
   const p = plantAt(state, at.x, at.y);
   if (!p) return undefined;
-  if (p.kind === 'honeyfruit' && unit.hp >= MAX_HP) return undefined;
+  if (p.kind === 'honeyfruit' && unit.hp >= maxHpOf(unit)) return undefined;
   if (p.kind === 'blastcone' && !blastVictims(state, unit, at).length) return undefined;
   return p;
 }
@@ -85,7 +85,7 @@ export function usePlant(state: GameState, unit: Unit, events: GameEvent[]): voi
   const name = getDef(unit.defId).name;
   events.push({ type: 'plant', kind: p.kind, x: p.x, y: p.y, unitId: unit.id });
   if (p.kind === 'honeyfruit') {
-    const amount = Math.min(HONEY_HEAL, MAX_HP - unit.hp);
+    const amount = Math.min(HONEY_HEAL, maxHpOf(unit) - unit.hp);
     unit.hp += amount;
     events.push({ type: 'heal', unitId: unit.id, amount, x: unit.x, y: unit.y });
     log(state, `${name} eats a Honeyfruit.`);
@@ -107,7 +107,7 @@ export function plantRound(state: GameState, events: GameEvent[]): void {
   if (state.wards) state.wards = state.wards.filter((w) => w.until >= state.round);
   for (const p of state.plants ?? []) {
     if (p.regrow === undefined || state.round < p.regrow) continue;
-    if (state.units.some((u) => u.x === p.x && u.y === p.y)) continue;
+    if (state.units.some((u) => dist(u, p) === 0)) continue;
     delete p.regrow;
     events.push({ type: 'plantGrow', kind: p.kind, x: p.x, y: p.y });
   }

@@ -33,6 +33,7 @@ import {
   ultUsefulHere,
 } from '../core/queries';
 import { MAX_DRAKES, RANK_XP, unitStats } from '../core/stats';
+import { maxHpOf } from '../core/footprint';
 import type { Command, GameEvent, GameState, Point, Structure, Unit, UnitDef } from '../core/types';
 import { teamOf, TURRET_DAMAGE, TURRET_RANGE } from '../core/vision';
 import { ITEM_BY_ID, ITEMS, MAX_ITEMS } from '../data/items';
@@ -287,7 +288,7 @@ export class GameScreen {
       h('span', { class: 'stat mana', title: 'Gold (+income next turn)', 'data-testid': 'mana' }, `🪙 ${p.mana}`, h('small', {}, ` +${inc.mana}`)),
       h('span', { class: 'stat vp', title: 'Victory points (+per turn)' }, `★ ${p.vp}`, s.objective.kind === 'standard' ? h('small', {}, ` / ${s.vpTarget}`) : null),
       p.drakes ? h('span', { class: 'stat buff drake', title: `Elemental Drake stacks: +${p.drakes * 8}% attack for every unit (max ${MAX_DRAKES})` }, `\uD83D\uDC09 ${p.drakes}`) : null,
-      p.baron ? h('span', { class: 'stat buff baron', title: `Hand of Baron: +20% attack, +1 armour for ${p.baron} more turn${p.baron === 1 ? '' : 's'}` }, `\uD83D\uDC7E ${p.baron}`) : null,
+      p.baron ? h('span', { class: 'stat buff baron', title: 'Hand of Baron: +20% attack and +1 armour for every unit, for the rest of the game' }, '\uD83D\uDC7E') : null,
       h('span', { class: 'objective', title: 'Objective' }, this.objectiveText()),
       ].filter((x): x is HTMLSpanElement => !!x),
     );
@@ -435,7 +436,7 @@ export class GameScreen {
   private captureNote(st: Structure): HTMLElement | null {
     const c = st.capturing ? captureProgress(this.state, st) : null;
     if (!c) return null;
-    return h('div', { class: 'fog-note' }, `Being captured by ${this.state.players[c.owner].name}: it falls at the start of their next turn unless the unit is killed or moves off.`);
+    return h('div', { class: 'fog-note' }, `Being captured by ${this.state.players[c.owner].name}: it falls at the start of their ${(c.left ?? 1) > 1 ? 'second turn from now' : 'next turn'} unless the unit is killed or moves off.`);
   }
 
   private plantInfo(tile: Point): HTMLElement[] {
@@ -479,7 +480,7 @@ export class GameScreen {
           {},
           h('div', { class: 'unit-name' }, def.name, unit.boss ? h('span', { class: 'boss-tag' }, ' BOSS') : null, st.rank ? h('span', { class: 'rank-tag', title: `Rank ${st.rank}: +${st.rank * 10}% attack, +${st.rank * 0.5} armour` }, ' ' + '\u25B2'.repeat(st.rank)) : null),
           h('div', { class: 'muted' }, `${def.tier ? `${reg.name} · tier ${def.tier}` : `${def.title ?? 'Champion'}`} · ${owner.name}`),
-          h('div', { class: 'hpbar' }, h('span', { style: `width:${unit.hp * 10}%` }), h('em', {}, `${unit.hp}/10 HP`)),
+          h('div', { class: 'hpbar' }, h('span', { style: `width:${(unit.hp / maxHpOf(unit)) * 100}%` }), h('em', {}, `${unit.hp}/${maxHpOf(unit)} HP`)),
           !isJungle(s, unit.owner) ? h('div', { class: 'xpbar', title: next ? `${xp}/${next} XP to rank ${st.rank + 1}` : 'Max rank' }, h('span', { style: `width:${next ? Math.round((xp / next) * 100) : 100}%` })) : null,
         ),
       ),
@@ -551,9 +552,9 @@ export class GameScreen {
       el.append(h('span', { class: 'action-title' }, def.name));
       if (canCaptureAt(this.state, m.unit, m.dest)) {
         const instant = capturesInstantly(m.unit);
-        el.append(button(this.key(instant ? 'Capture (C)' : 'Capture \u00b7 2 turns (C)'), () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', {
+        el.append(button(this.key(instant ? 'Capture (C)' : 'Capture \u00b7 3 turns (C)'), () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', {
           'data-testid': 'capture',
-          title: instant ? 'Champions capture at once.' : 'Regular units start capturing now; the structure is yours at the start of your next turn if this unit is still standing on it.',
+          title: instant ? 'Champions capture at once.' : 'Regular units start capturing now; the structure is yours at the start of your second turn from now if this unit is still standing on it.',
         }));
       }
       const ult = this.ultOption(m.unit, m.dest);
@@ -1439,7 +1440,7 @@ export class GameScreen {
         this.queueBanner(`${what} DEMOLISHED`, `The Rift Herald smashed ${name(e.prev)}'s ${what.toLowerCase()}`, tone);
       } else if (e.type === 'captureStart' && me !== null && e.owner !== me && s.structures.some((st) => st.x === e.x && st.y === e.y && st.owner === me)) {
         const what = e.kind === 'village' ? 'turret' : e.kind === 'hexgate' ? 'inhibitor' : 'Nexus';
-        this.queueBanner('UNDER SIEGE', `${name(e.owner)} is capturing your ${what}: kill or dislodge them before their next turn`, 'bad');
+        this.queueBanner('UNDER SIEGE', `${name(e.owner)} is capturing your ${what}: kill or dislodge them before it falls`, 'bad');
       } else if (e.type === 'capture' && e.prev !== null && e.prev !== e.owner) {
         const what = e.kind === 'village' ? 'TURRET' : e.kind === 'hexgate' ? 'INHIBITOR' : 'NEXUS';
         const tone = me === null ? 'neutral' : e.owner === me ? 'good' : e.prev === me ? 'bad' : 'neutral';

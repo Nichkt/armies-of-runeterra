@@ -12,7 +12,7 @@ import {
   idx,
   incomeFor,
   isEnemy,
-  MAX_HP,
+  maxHpOf,
   structureAt,
   summonOptions,
   summonTiles,
@@ -58,21 +58,21 @@ function ultValue(state: GameState, unit: Unit, dest: Point, target?: Unit): num
   const u = getDef(unit.defId).ult!;
   const ghost = { ...unit, x: dest.x, y: dest.y };
   const area = ultArea(state, ghost, dest, target);
-  const inArea = (p: Point) => area.some((a) => a.x === p.x && a.y === p.y);
+  const inArea = (p: Point) => area.some((a) => dist(a, p) === 0);
   let v = 0;
   if (u.kind === 'mend') {
     for (const a of state.units) {
       if (isEnemy(state, unit.owner, a.owner) || (a.id !== unit.id && !inArea(a))) continue;
-      v += ((Math.min(u.power, MAX_HP - a.hp) + (u.shield ?? 0) * 0.5) / MAX_HP) * unitValue(getDef(a.defId));
+      v += ((Math.min(u.power, maxHpOf(a) - a.hp) + (u.shield ?? 0) * 0.5) / maxHpOf(a)) * unitValue(getDef(a.defId));
     }
     if (!u.pulse) return v;
   }
   for (const t of ultVictims(state, ghost, target, area)) {
     const dmg = Math.min(t.hp, ultDamage(state, ghost, t));
     const kill = dmg >= t.hp;
-    v += (dmg / MAX_HP) * unitValue(getDef(t.defId)) * (kill ? 1.7 : 1) * (t.boss ? 2.5 : 1);
+    v += (dmg / maxHpOf(t)) * unitValue(getDef(t.defId)) * (kill ? 1.7 : 1) * (t.boss ? 2.5 : 1);
     if (!kill && u.stun && !t.boss) v += 0.25 * unitValue(getDef(t.defId));
-    if (u.drain) v += (Math.min(dmg, MAX_HP - unit.hp) / MAX_HP) * unitValue(getDef(unit.defId)) * 0.5;
+    if (u.drain) v += (Math.min(dmg, maxHpOf(unit) - unit.hp) / maxHpOf(unit)) * unitValue(getDef(unit.defId)) * 0.5;
     if (kill && u.reset) v += 20;
   }
   return v;
@@ -100,7 +100,7 @@ function threatMap(state: GameState, playerId: number, enemies: Unit[]): Float64
     if (isJungleUnit(state, e)) continue;
     const d = unitStats(state, e);
     const reach = d.move + d.maxRange;
-    const power = d.attack * (e.hp / MAX_HP);
+    const power = d.attack * (e.hp / maxHpOf(e));
     for (let y = Math.max(0, e.y - reach); y <= Math.min(state.height - 1, e.y + reach); y++) {
       for (let x = Math.max(0, e.x - reach); x <= Math.min(state.width - 1, e.x + reach); x++) {
         if (Math.abs(x - e.x) + Math.abs(y - e.y) <= reach) t[idx(state, x, y)] += power;
@@ -131,7 +131,7 @@ const EPIC_BONUS: Record<string, number> = { [BARON]: 220, [DRAKE]: 140, [HERALD
 function plantValue(state: GameState, unit: Unit, dest: Point): number {
   const p = plantWouldTrigger(state, unit, dest);
   if (!p) return 0;
-  if (p.kind === 'honeyfruit') return Math.min(HONEY_HEAL, MAX_HP - unit.hp) * 6;
+  if (p.kind === 'honeyfruit') return Math.min(HONEY_HEAL, maxHpOf(unit) - unit.hp) * 6;
   if (p.kind === 'blastcone') return state.units.filter((u) => dist(u, dest) === 1 && isEnemy(state, unit.owner, u.owner)).length * 14;
   return 8;
 }
@@ -173,7 +173,7 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     const moved = dest.x !== unit.x || dest.y !== unit.y;
     const fd = field[k];
     const positional = Number.isFinite(fd) ? -fd * 4 : -200;
-    const risk = threat[k] * (isChamp ? cfg.championRisk : cfg.risk * 0.4) * (unit.hp / MAX_HP);
+    const risk = threat[k] * (isChamp ? cfg.championRisk : cfg.risk * 0.4) * (unit.hp / maxHpOf(unit));
     const s = structureAt(state, dest.x, dest.y);
     const holdBonus = s && s.owner !== null && isEnemy(state, me, s.owner) ? 20 : 0;
     // Prefer cover where enemies can reach; on easy, ignore it.
@@ -194,12 +194,14 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
       const { dealt, taken } = previewAttack(state, ghost, dest, t, node.teleport ? 0 : node.cost);
       const kill = dealt >= t.hp;
       const jungle = isJungleUnit(state, t);
-      let v = (dealt / MAX_HP) * unitValue(tDef) * (kill ? 1.6 : 1) * (jungle ? 0.5 : 1);
+      let v = (dealt / maxHpOf(t)) * unitValue(tDef) * (kill ? 1.6 : 1) * (jungle ? 0.5 : 1);
       if (jungle && kill) v += EPIC_BONUS[t.defId] ?? 25;
+      // Big monsters take many hits: chipping away at one is worth part of the prize.
+      else if (jungle && level !== 'easy' && EPIC_BONUS[t.defId]) v += (dealt / maxHpOf(t)) * EPIC_BONUS[t.defId] * 0.6;
       // Focus fire: finish off what is already hurt.
-      if (level !== 'easy' && !jungle) v += (MAX_HP - t.hp) * 2;
+      if (level !== 'easy' && !jungle) v += ((maxHpOf(t) - t.hp) * 20) / maxHpOf(t);
       if (t.boss) v *= 2.5;
-      v -= (taken / MAX_HP) * myValue * cfg.risk * (taken >= unit.hp ? 1.8 : 1);
+      v -= (taken / maxHpOf(unit)) * myValue * cfg.risk * (taken >= unit.hp ? 1.8 : 1);
       if (isChamp) v -= 30;
       consider(base + 60 + v, dest, { kind: 'attack', target: t.id });
     }
@@ -207,8 +209,8 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     for (const st of demolishTargets(state, ghost, dest)) consider(base + 120 + STRUCTURE_VALUE[st.kind], dest, { kind: 'demolish', x: st.x, y: st.y });
 
     for (const t of healTargets(state, ghost, dest)) {
-      const amount = Math.min(3, MAX_HP - t.hp);
-      consider(base + 20 + (amount / MAX_HP) * unitValue(getDef(t.defId)), dest, { kind: 'heal', target: t.id });
+      const amount = Math.min(3, maxHpOf(t) - t.hp);
+      consider(base + 20 + (amount / maxHpOf(t)) * unitValue(getDef(t.defId)), dest, { kind: 'heal', target: t.id });
     }
 
     if (def.ult) {
