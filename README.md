@@ -59,18 +59,18 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | R | Cast your champion's ultimate |
 | S | Summon menu |
 | E | End turn (warns if units are idle or your gold could still summon something) |
-| [ / Q, ] | Rotate the board 90° left or right |
+| [ / Q, ] | Turn the board 45° left or right |
 | Arrows / A / D, mouse drag | Pan |
 | + / −, mouse wheel | Zoom |
-| Middle-drag, right-drag or Shift+drag | Turn the map (left/right) and tilt it (up/down), like Google Maps |
-| Page Up / Page Down, Shift+wheel | Tilt the camera between a low, side-on view (about 17°) and a high, top-down one (about 59°) |
+| Middle-drag, right-drag or Shift+drag | Turn the map (left/right) and tilt it (up/down), like Google Maps. The camera stays at whatever angle you leave it |
+| Page Up / Page Down, Shift+wheel | Tilt the camera between a low, side-on view (about 17°) and a fully top-down view (90°) |
 | Home | Fit the map to the screen |
 | B | Item shop |
 | X | Demolish (Rift Herald) |
 | Ctrl+Z | Undo the last move |
 | M | Toggle the minimap |
 
-Civ-style cues: the selected unit's reachable tiles, the path with the MP left, the attack range from where it stands after moving, a threat view that shows enemy reach, and a combat preview of damage dealt and taken. The top-right controls rotate, zoom, tilt and fit the board. The end-turn gold warning has a "don't warn me again this game" box.
+Civ-style cues: the selected unit's reachable tiles, the path with the MP left, the attack range from where it stands after moving, a threat view that shows enemy reach, and a combat preview of damage dealt and taken. The top-right controls zoom, tilt and fit the board. The end-turn gold warning has a "don't warn me again this game" box.
 
 ### Phones and tablets
 
@@ -95,11 +95,11 @@ tests/       vitest unit tests
 e2e/         Playwright smoke tests
 ```
 
-The graphics follow *Armies of Gielinor*'s look: a raised isometric board floating over a starfield, with a carved stone rim, plus low-poly 3D unit and building models (built with Three.js and pre-rendered into isometric sprites) with team rings. Every model is redesigned for Runeterra: Demacian knights in silver and blue, Noxian legionnaires, Piltover hextech golems, Zaunite chem-tanks, Shurima's sun colossi, Freljord drakes and Baron Nashor. Every unit has an attack animation that matches its weapon: blades lunge and slash, hammers smash with a screen shake, archers loose arrows, gunners fire bullets and cannonballs, mages cast bolts and beams, beasts bite and claw, and dragons breathe. All art is drawn procedurally in code, and the game uses no Riot Games assets.
+The graphics follow *Armies of Gielinor*'s look: a raised isometric board floating over a starfield, with a carved stone rim, plus low-poly 3D unit and building models (built with Three.js and pre-rendered into isometric sprites) with team rings. Every model is redesigned for Runeterra: Demacian knights in silver and blue, Noxian legionnaires, Piltover hextech golems, Zaunite chem-tanks, Shurima's sun colossi, Freljord drakes and Baron Nashor. Every unit has an attack animation that matches its weapon: blades lunge and slash, hammers smash with a screen shake, archers loose arrows, gunners fire bullets and cannonballs, mages cast bolts and beams, beasts bite and claw, and dragons breathe. All art is drawn procedurally in code, and the game uses no Riot Games assets. Models, terrain, trees, rocks and the nebula sky all go through an oil-paint (Kuwahara) filter, and a faint canvas weave sits on top, so the whole board looks hand-painted.
 
 ## Audio credits
 
-**Music:** four tracks from [Riot Games Music, *Sessions: Diana*](https://www.youtube.com/watch?v=mtv8WkYyK0s), part of Riot's [Creator-Safe](https://www.riotgames.com/en/riot-music-creator-safe-guidelines) collection: *Elysian* (Laxcity), *Forest Lullaby* (BID\u00d8), *Hyperion's Tale.* (chromonicci) and *Polaris.* (chromonicci). The tracks play in shuffled order. The music can be turned off with the \u266a button on the title screen, or in the in-game Menu, which also sets the volume.
+**Music:** twenty tracks from [Riot Games Music, *Sessions: Diana*](https://www.youtube.com/watch?v=mtv8WkYyK0s), part of Riot's [Creator-Safe](https://www.riotgames.com/en/riot-music-creator-safe-guidelines) collection: *Elysian* and *Last Time* (Laxcity), *Forest Lullaby* and *Space Immersion* (BIDØ), *Hyperion's Tale.* and *Polaris.* (chromonicci), *Fragments* (Idealism), *Space Birds* and *Floral Cosmos* (Gemp), *Phases of my Life* and *Moonlight* (Sofasound), *Lunarize* and *Melt* (goosetaf), *Moonphaze* (suteki), *Knowhere* (Gill Chang), *Ever Fall* (Toyko), *Macrocosm* (Forhill), *Cosmos* (Dilip x Otxhello), *High Tide* (Kupla) and *Solar System* (Engelwood). The tracks play in shuffled order. The music can be turned off with the ♪ button on the title screen, or in the in-game Menu, which also sets the volume.
 
 **Sound effects:** royalty-free clips from [Pixabay](https://pixabay.com/sound-effects/) under the [Pixabay Content License](https://pixabay.com/service/license-summary/), trimmed and loudness-matched. Clicks and footsteps are still synthesized in WebAudio, and every clip falls back to a synthesized version if it can't load.
 

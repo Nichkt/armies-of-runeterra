@@ -117,7 +117,6 @@ export class GameScreen {
   private banners: { text: string; sub: string; tone: string }[] = [];
   private bannerBusy = false;
   private bannerEl!: HTMLElement;
-  private compassEl!: HTMLElement;
   private shopBtn!: HTMLButtonElement;
   private undoBtn!: HTMLButtonElement;
   private minimap!: HTMLCanvasElement;
@@ -183,14 +182,10 @@ export class GameScreen {
     const players = h('section', { class: 'panel players' });
     const log = h('section', { class: 'panel log' });
     this.bannerEl = h('div', { class: 'announcer', 'data-testid': 'announcer', 'aria-live': 'polite' });
-    const compass = h('span', { class: 'compass', title: 'Board angle', 'data-testid': 'compass' });
     const zoomBy = (f: number) => this.renderer.zoomAt(f, this.renderer.canvas.clientWidth / 2, this.renderer.canvas.clientHeight / 2);
     const view = h(
       'div',
       { class: 'view-controls' },
-      button('\u27F2', () => this.rotateView(-1), '', { title: 'Rotate board left ([ or Q)', 'aria-label': 'Rotate board left', 'data-testid': 'rotate-left' }),
-      compass,
-      button('\u27F3', () => this.rotateView(1), '', { title: 'Rotate board right (])', 'aria-label': 'Rotate board right', 'data-testid': 'rotate-right' }),
       button('+', () => zoomBy(1.15), 'zoom-btn', { title: 'Zoom in (or pinch)', 'aria-label': 'Zoom in' }),
       button('\u2212', () => zoomBy(1 / 1.15), 'zoom-btn', { title: 'Zoom out (or pinch)', 'aria-label': 'Zoom out' }),
       button('\u2302', () => this.renderer.fit(), '', { title: 'Show the whole map (Home)', 'aria-label': 'Show the whole map' }),
@@ -199,7 +194,6 @@ export class GameScreen {
       button('\u25E5', () => this.tiltView(0.07), 'tilt-btn', { title: 'Raise the camera toward top-down (Page Up)', 'aria-label': 'Raise camera', 'data-testid': 'tilt-up' }),
       button('\uD83D\uDDFA', () => this.minimap.parentElement?.classList.toggle('collapsed'), 'map-toggle', { title: 'Show or hide the minimap (M)', 'aria-label': 'Toggle minimap', 'data-testid': 'minimap-toggle' }),
     );
-    this.compassEl = compass;
     const shopBtn = button('Shop (B)', () => this.openShop(), '', { 'data-testid': 'shop', title: 'Buy items for your champion (at your Nexus, or while it is dead)' });
     const undoBtn = button('\u21B6 Undo', () => this.undo(), 'undo-btn', { 'data-testid': 'undo', title: 'Undo the last move (Ctrl+Z). Only moves that revealed nothing new can be undone.' });
     this.shopBtn = shopBtn;
@@ -918,7 +912,7 @@ export class GameScreen {
         if (d.mode === 'orbit') {
           const rect = r.canvas.getBoundingClientRect();
           r.setTilt(d.tilt + dy * 0.004, d.x - rect.left, d.y - rect.top);
-          if (r.twistBy((e.clientX - d.lastX) * 0.006)) this.saveRotation();
+          r.twistBy((e.clientX - d.lastX) * 0.006);
           d.lastX = e.clientX;
           this.updateCompass();
         } else {
@@ -966,7 +960,7 @@ export class GameScreen {
       }
       if (g.rotating) {
         g.turned = true;
-        if (r.twistBy(dAng)) this.saveRotation();
+        r.twistBy(dAng);
       }
     } else {
       r.setTilt(r.tilt + (my - g.my) * 0.0035, g.mx0 - rect.left, g.my0 - rect.top);
@@ -981,14 +975,20 @@ export class GameScreen {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size >= 2) return;
     const tilted = this.gesture?.mode === 'tilt';
-    if (this.gesture?.turned) this.renderer.settleTwist();
+    if (this.gesture?.turned) {
+      this.renderer.commitTwist();
+      this.saveRotation();
+    }
     this.gesture = null;
     if (this.pointers.size) return;
     const d = this.drag;
     this.drag = null;
     if (!d) return;
     if ((d.mode === 'orbit' && d.moved) || tilted) {
-      if (d.mode === 'orbit') this.renderer.settleTwist();
+      if (d.mode === 'orbit') {
+        this.renderer.commitTwist();
+        this.saveRotation();
+      }
       this.saveTilt();
       if (e.pointerType === 'mouse' && e.button === 2) this.suppressContext = true;
     }
@@ -1974,10 +1974,10 @@ export class GameScreen {
       case '[':
       case 'q':
       case 'Q':
-        this.rotateView(-1);
+        this.rotateView(-0.5);
         break;
       case ']':
-        this.rotateView(1);
+        this.rotateView(0.5);
         break;
       case 'PageUp':
         e.preventDefault();
@@ -2047,7 +2047,7 @@ export class GameScreen {
     return this.state.units.filter((u) => u.owner === this.state.current && !u.acted);
   }
 
-  /** Turns the board view a quarter turn and remembers the angle. */
+  /** Turns the board view by `steps` quarter turns and remembers the angle. */
   private rotateView(steps: number): void {
     this.renderer.rotate(steps);
     this.saveRotation();
@@ -2060,7 +2060,6 @@ export class GameScreen {
   }
 
   private updateCompass(): void {
-    this.compassEl.textContent = `${this.renderer.rotation * 90}\u00B0`;
     this.tiltEl.textContent = `${Math.round((Math.asin(Math.min(1, this.renderer.tilt)) * 180) / Math.PI)}\u00B0`;
   }
 

@@ -11,7 +11,7 @@ export interface Settings {
   confirmEndTurn: boolean;
   /** Civ-style: select the next unit needing orders after each action. */
   autoSelect: boolean;
-  /** Board view rotation in quarter turns (0-3). */
+  /** Board view turn in quarter turns (0-4, fractional = any angle). */
   rotation: number;
   /** Synthesized sound effects. */
   sound: boolean;

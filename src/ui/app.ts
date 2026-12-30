@@ -708,7 +708,7 @@ export class App {
         h('li', {}, 'SPACE: select the next unit that hasn’t acted. ENTER: toggle Ready units markers.'),
         h('li', {}, 'E: end turn. S: summon. W: wait. C: capture. R: ultimate. Esc or right-click: cancel.'),
         h('li', {}, 'Arrow keys or drag: pan the map. Mouse wheel or +/-: zoom. F: fit map.'),
-        h('li', {}, 'Hold the middle mouse button (or right-drag, or Shift+drag) and move left/right to turn the map, up/down to tilt it. Shift+wheel also tilts.'),
+        h('li', {}, 'Hold the middle mouse button (or right-drag, or Shift+drag) and move left/right to turn the map, up/down to tilt it, all the way to top-down. The camera keeps the angle you leave it at. [ and ] turn 45°. Shift+wheel also tilts.'),
         h('li', {}, 'Touch: one finger pans, pinch zooms, twist two fingers to turn, and drag two fingers up or down to tilt, like Google Maps.'),
       ),
       h('p', { class: 'disclaimer' }, DISCLAIMER),

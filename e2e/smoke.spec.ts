@@ -49,15 +49,23 @@ test('skirmish: pick a champion, act with it, summon at a Nexus, end turn, AI pl
   // Seat 0 may be Piltover, whose passive adds +2 gold at the start of each turn.
   await expect(page.getByTestId('mana')).toContainText(/6[02]/);
 
-  // The board angle can be turned with the buttons or keys, and is remembered.
-  await expect(page.getByTestId('compass')).toHaveText('0°');
-  await page.getByTestId('rotate-right').click();
-  await expect(page.getByTestId('compass')).toHaveText('90°');
+  // The board turns freely with [ and ] (no rotate buttons), and stays at the angle it was left at.
+  await expect(page.getByTestId('rotate-right')).toHaveCount(0);
+  const view = () =>
+    page.evaluate(() => {
+      const r = (window as unknown as { aor: { game: { renderer: { rotation: number; tilt: number } } } }).aor.game.renderer;
+      return { rotation: r.rotation, tilt: r.tilt };
+    });
   await page.keyboard.press(']');
-  await expect(page.getByTestId('compass')).toHaveText('180°');
-  await page.getByTestId('rotate-left').click();
-  await page.getByTestId('rotate-left').click();
-  await expect(page.getByTestId('compass')).toHaveText('0°');
+  await expect.poll(async () => (await view()).rotation).toBeCloseTo(0.5);
+  await page.waitForTimeout(400);
+  expect((await view()).rotation).toBeCloseTo(0.5);
+  await page.keyboard.press('[');
+  await expect.poll(async () => (await view()).rotation).toBeCloseTo(0);
+  // The camera can be raised all the way to a straight top-down view.
+  for (let i = 0; i < 9; i++) await page.getByTestId('tilt-up').click();
+  await expect(page.getByTestId('tilt')).toHaveText('90°');
+  await page.evaluate(() => (window as unknown as { aor: { game: { renderer: { setTilt: (v: number, x?: number, y?: number, now?: boolean) => void } } } }).aor.game.renderer.setTilt(0.5, undefined, undefined, true));
 
   // The ready-units counter starts with the lone champion, which is auto-selected; act in place.
   await expect(page.getByTestId('ready-units')).toHaveText('Ready units: 1');

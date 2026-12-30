@@ -81,6 +81,22 @@ export const MUSIC_TRACKS = [
   { file: 'forest-lullaby', title: 'Forest Lullaby', artist: 'BID\u00d8' },
   { file: 'hyperions-tale', title: "Hyperion's Tale.", artist: 'chromonicci' },
   { file: 'polaris', title: 'Polaris.', artist: 'chromonicci' },
+  { file: 'fragments', title: 'Fragments', artist: 'Idealism' },
+  { file: 'space-birds', title: 'Space Birds', artist: 'Gemp' },
+  { file: 'phases-of-my-life', title: 'Phases of my Life', artist: 'Sofasound' },
+  { file: 'lunarize', title: 'Lunarize', artist: 'goosetaf' },
+  { file: 'melt', title: 'Melt', artist: 'goosetaf' },
+  { file: 'moonphaze', title: 'Moonphaze', artist: 'suteki' },
+  { file: 'floral-cosmos', title: 'Floral Cosmos', artist: 'Gemp' },
+  { file: 'knowhere', title: 'Knowhere', artist: 'Gill Chang' },
+  { file: 'ever-fall', title: 'Ever Fall', artist: 'Toyko' },
+  { file: 'last-time', title: 'Last Time', artist: 'Laxcity' },
+  { file: 'macrocosm', title: 'Macrocosm', artist: 'Forhill' },
+  { file: 'cosmos', title: 'Cosmos', artist: 'Dilip x Otxhello' },
+  { file: 'high-tide', title: 'High Tide', artist: 'Kupla' },
+  { file: 'space-immersion', title: 'Space Immersion', artist: 'BID\u00d8' },
+  { file: 'moonlight', title: 'Moonlight', artist: 'Sofasound' },
+  { file: 'solar-system', title: 'Solar System', artist: 'Engelwood' },
 ];
 let musicOn = true;
 let musicVol = 0.35;

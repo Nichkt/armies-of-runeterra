@@ -111,6 +111,44 @@ export function emptyHighlights(): Highlights {
   };
 }
 
+let grain: CanvasPattern | null = null;
+
+/** Tileable painter's-canvas texture: a fine weave plus faint fibres around mid grey. */
+function canvasGrain(ctx: CanvasRenderingContext2D): CanvasPattern {
+  if (grain) return grain;
+  const S = 192;
+  const c = document.createElement('canvas');
+  c.width = S;
+  c.height = S;
+  const g = c.getContext('2d')!;
+  const img = g.createImageData(S, S);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const weave = (Math.sin((x * Math.PI) / 1.5) * Math.sin((y * Math.PI) / 1.5)) * 10;
+      const n = (Math.random() - 0.5) * 22 + weave;
+      const o = (y * S + x) * 4;
+      img.data[o] = img.data[o + 1] = img.data[o + 2] = 128 + n;
+      img.data[o + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  g.lineCap = 'round';
+  for (let i = 0; i < 60; i++) {
+    const x = Math.random() * S;
+    const y = Math.random() * S;
+    const a = Math.random() * Math.PI;
+    const l = 4 + Math.random() * 10;
+    g.strokeStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)';
+    g.lineWidth = 0.6;
+    g.beginPath();
+    g.moveTo(x, y);
+    g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
+    g.stroke();
+  }
+  grain = ctx.createPattern(c, 'repeat')!;
+  return grain;
+}
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class Renderer {
@@ -131,7 +169,6 @@ export class Renderer {
   private screenFlash: { start: number; dur: number; color: string } | null = null;
   /** View twist (see twistBy), camera punch-in, and the ultimate cinematic overlay level (0-1). */
   twist = 0;
-  private twistAnim = 0;
   private punchV = 0;
   private cine = 0;
   private raf = 0;
@@ -145,8 +182,8 @@ export class Renderer {
   showReady = false;
   /** Animation speed multiplier; 0 means instant. */
   speed = 1;
-  /** Board view rotation in 90 degree steps (0-3). */
-  private rot = 0;
+  /** Board view turn in radians (any angle; kept where the player leaves it). */
+  private angleV = 0;
   /** Camera pitch (tile height / width) the board uses now, and the pitch the cached layers were painted at. */
   private tiltV = TILT_DEFAULT;
   private layerTilt = TILT_DEFAULT;
@@ -201,7 +238,7 @@ export class Renderer {
     const rebuild = state.mapId !== this.state.mapId || state.theme !== this.state.theme || state.width !== this.state.width || state.height !== this.state.height;
     this.state = state;
     if (rebuild) {
-      const b = buildBoard(state, this.rot, this.tiltV);
+      const b = buildBoard(state, this.angleV, this.tiltV);
       this.layer = b.canvas;
       this.board = b.board;
       this.layerTilt = this.tiltV;
@@ -306,15 +343,24 @@ export class Renderer {
     this.fogLayer = out;
   }
 
+  /** View turn in quarter turns (fractional values are free angles). */
   get rotation(): number {
-    return this.rot;
+    return this.angleV / (Math.PI / 2);
   }
 
-  /** Turns the board view by `steps` quarter turns, keeping the tile at the screen centre in view. */
+  /** Turns the board view by `steps` quarter turns (may be fractional), keeping the tile at the screen centre in view. */
   rotate(steps: number): void {
+    this.setAngle(this.angleV + steps * (Math.PI / 2));
+  }
+
+  /** Sets the view turn (radians), keeping the tile at the screen centre in place. */
+  setAngle(angle: number): void {
+    const T = Math.PI * 2;
+    angle = ((angle % T) + T) % T;
+    if (Math.abs(angle - T) < 1e-9) angle = 0;
     const mid = this.tileAtView(this.viewW / 2, this.viewH / 2);
-    this.rot = (((this.rot + steps) % 4) + 4) % 4;
-    const b = buildBoard(this.state, this.rot, this.tiltV);
+    this.angleV = angle;
+    const b = buildBoard(this.state, this.angleV, this.tiltV);
     this.layer = b.canvas;
     this.board = b.board;
     this.layerTilt = this.tiltV;
@@ -331,12 +377,11 @@ export class Renderer {
   }
 
   /**
-   * Free twist of the view (radians, within ±45°) shown as a rotation of the ground plane about the
-   * screen centre. Past 45° it hands over to the next quarter-turn view, which matches exactly, so
-   * a drag can spin the board continuously. Returns the quarter turns taken.
+   * Live twist of the view (radians) while the player turns the camera, shown as a rotation of the
+   * ground plane about the screen centre. Past 45? it hands over to a view turned a quarter further,
+   * which matches exactly, so a drag can spin the board continuously. Returns the quarter turns taken.
    */
   twistBy(d: number): number {
-    this.twistAnim++;
     this.twist += d;
     let steps = 0;
     while (this.twist > Math.PI / 4) {
@@ -352,13 +397,12 @@ export class Renderer {
     return steps;
   }
 
-  /** Eases the twist back to the current quarter-turn view (always the nearest, as |twist| ≤ 45°). */
-  settleTwist(): void {
-    const id = ++this.twistAnim;
-    const from = this.twist;
-    void this.tween(200, (t) => {
-      if (id === this.twistAnim) this.twist = from * (1 - t) * (1 - t);
-    });
+  /** Bakes the live twist into the view, so the board stays at exactly the angle the player left it. */
+  commitTwist(): void {
+    if (!this.twist) return;
+    const a = this.angleV + this.twist;
+    this.twist = 0;
+    this.setAngle(a);
   }
 
   get tilt(): number {
@@ -366,7 +410,7 @@ export class Renderer {
   }
 
   /**
-   * Pitches the camera (0.3 = low, looking across the field; 0.86 = nearly top-down), keeping the
+   * Pitches the camera (0.3 = low, looking across the field; 1 = straight top-down), keeping the
    * spot under (sx, sy) (default: screen centre) in place. The painted board is stretched while
    * the value keeps changing and repainted shortly after it settles.
    */
@@ -375,7 +419,7 @@ export class Renderer {
     if (Math.abs(v - this.tiltV) < 1e-4) return;
     const g = this.board.unproject((sx + this.camX) / this.zoom, (sy + this.camY) / this.zoom);
     this.tiltV = v;
-    this.board = new Board(this.state.width, this.state.height, this.rot, v);
+    this.board = new Board(this.state.width, this.state.height, this.angleV, v);
     this.camTarget = null;
     const rx = this.board.rotate(g.gx, g.gy);
     const c = this.board.projectView(rx[0], rx[1]);
@@ -385,7 +429,7 @@ export class Renderer {
     clearTimeout(this.tiltTimer);
     const repaint = () => {
       if (this.layerTilt === this.tiltV) return;
-      const b = buildBoard(this.state, this.rot, this.tiltV);
+      const b = buildBoard(this.state, this.angleV, this.tiltV);
       this.layer = b.canvas;
       this.board = b.board;
       this.layerTilt = this.tiltV;
@@ -1456,6 +1500,13 @@ export class Renderer {
       }
     }
     if (this.showWeather) this.weather.draw(ctx, this.viewW, this.viewH, now);
+    // Canvas weave over everything, so the scene reads as a painting.
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = canvasGrain(ctx);
+    ctx.fillRect(0, 0, this.viewW, this.viewH);
+    ctx.restore();
     if (this.cine > 0) {
       const bar = Math.min(this.viewH * 0.075, 56) * this.cine;
       ctx.fillStyle = '#000';

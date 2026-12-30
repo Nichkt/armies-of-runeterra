@@ -4,6 +4,7 @@
  * Armies of Gielinor's figures. One shared WebGL context does all the work.
  */
 import * as THREE from 'three';
+import { oilPaint } from '../oil';
 
 /** Logical pixels per model unit (a 38-unit human is ~45 px tall on a 64 px tile). */
 export const PX = 1.3626;
@@ -58,6 +59,8 @@ export interface Frame {
   outline?: number;
   /** Turn the model about its vertical axis (radians), e.g. PI for a back view. */
   yaw?: number;
+  /** Oil-paint brush radius in output pixels (0 = off; default scales with res). */
+  paint?: number;
 }
 
 /** Builds a model with `build`, renders it once and returns a canvas of size (w·res × h·res). */
@@ -87,6 +90,16 @@ export function renderModel(build: (root: THREE.Group) => void, f: Frame): HTMLC
   const ctx = out.getContext('2d')!;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
+  // Downsample once, then brush it over with the oil filter for a hand-painted look.
+  const src = document.createElement('canvas');
+  src.width = out.width;
+  src.height = out.height;
+  const srcCtx = src.getContext('2d', { willReadFrequently: true })!;
+  srcCtx.imageSmoothingEnabled = true;
+  srcCtx.imageSmoothingQuality = 'high';
+  srcCtx.drawImage(r.domElement, 0, 0, out.width, out.height);
+  const brush = f.paint ?? Math.max(1, Math.round(f.res * 0.8));
+  if (brush > 0) oilPaint(src, brush, 0.85);
   const o = f.outline ?? 0;
   if (o > 0) {
     // Ink outline: a dark silhouette stamped around the model, then the model on top.
@@ -94,7 +107,7 @@ export function renderModel(build: (root: THREE.Group) => void, f: Frame): HTMLC
     sil.width = out.width;
     sil.height = out.height;
     const sc = sil.getContext('2d')!;
-    sc.drawImage(r.domElement, 0, 0, out.width, out.height);
+    sc.drawImage(src, 0, 0);
     sc.globalCompositeOperation = 'source-in';
     sc.fillStyle = 'rgba(16,10,6,0.9)';
     sc.fillRect(0, 0, sil.width, sil.height);
@@ -103,20 +116,20 @@ export function renderModel(build: (root: THREE.Group) => void, f: Frame): HTMLC
       ctx.drawImage(sil, Math.cos(a) * o, Math.sin(a) * o);
     }
   }
-  ctx.drawImage(r.domElement, 0, 0, out.width, out.height);
+  ctx.drawImage(src, 0, 0);
   if (o > 0) {
     // Sun-side rim light: the silhouette minus itself shifted toward the light leaves a thin upper-left edge.
     const rim = document.createElement('canvas');
     rim.width = out.width;
     rim.height = out.height;
     const rc = rim.getContext('2d')!;
-    rc.drawImage(r.domElement, 0, 0, out.width, out.height);
+    rc.drawImage(src, 0, 0);
     rc.globalCompositeOperation = 'source-in';
     rc.fillStyle = 'rgba(255,244,214,0.5)';
     rc.fillRect(0, 0, rim.width, rim.height);
     rc.globalCompositeOperation = 'destination-out';
     const sh = Math.max(1, o * 0.8);
-    rc.drawImage(r.domElement, sh, sh, out.width, out.height);
+    rc.drawImage(src, sh, sh);
     ctx.globalCompositeOperation = 'source-atop';
     ctx.drawImage(rim, 0, 0);
     ctx.globalCompositeOperation = 'source-over';

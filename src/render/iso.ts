@@ -4,7 +4,9 @@ export const TH = 32;
 /** Camera pitch as tile height / tile width (0.5 = classic 2:1 isometric). */
 export const TILT_DEFAULT = 0.5;
 export const TILT_MIN = 0.3;
-export const TILT_MAX = 0.86;
+export const TILT_MAX = 1;
+
+const QUARTER = Math.PI / 2;
 
 export class Board {
   /** Width of the carved stone frame, in tiles. */
@@ -18,41 +20,65 @@ export class Board {
   readonly oy: number;
   readonly pixelW: number;
   readonly pixelH: number;
-  /** Width/height of the board as seen on screen (swapped for 90/270 degree views). */
+  /** Width/height of the board's bounding box in view (rotated grid) space. */
   readonly rw: number;
   readonly rh: number;
   /** On-screen height of one tile diamond (TW * tilt). */
   readonly th: number;
+  /** Nearest quarter turn of `angle` (0-3), for things that only come in four facings. */
+  readonly rot: number;
+  private readonly cos: number;
+  private readonly sin: number;
 
-  /** `rot` turns the view in 90 degree steps (0-3, clockwise). */
+  /** `angle` turns the view clockwise, in radians (any value; ?/2 is one quarter turn). */
   constructor(
     readonly w: number,
     readonly h: number,
-    readonly rot = 0,
+    readonly angle = 0,
     readonly tilt = TILT_DEFAULT,
   ) {
     this.th = TW * tilt;
+    this.rot = (((Math.round(angle / QUARTER) % 4) + 4) % 4) as number;
+    // Snap exact quarter turns so the classic views stay pixel-identical.
+    const snapped = Math.abs(angle / QUARTER - Math.round(angle / QUARTER)) < 1e-9;
+    this.cos = snapped ? [1, 0, -1, 0][this.rot] : Math.cos(angle);
+    this.sin = snapped ? [0, 1, 0, -1][this.rot] : Math.sin(angle);
+    const ac = Math.abs(this.cos);
+    const as = Math.abs(this.sin);
+    this.rw = ac * w + as * h;
+    this.rh = as * w + ac * h;
     const b = this.border;
-    this.rw = rot % 2 ? h : w;
-    this.rh = rot % 2 ? w : h;
-    this.ox = (this.rh + 2 * b) * (TW / 2) + this.pad;
-    this.oy = b * this.th + this.top;
-    this.pixelW = Math.ceil((w + h + 4 * b) * (TW / 2) + 2 * this.pad);
-    this.pixelH = Math.ceil(this.oy + (w + h + 2 * b) * (this.th / 2) + this.depth + this.pad);
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const [gx, gy] of [[-b, -b], [w + b, -b], [w + b, h + b], [-b, h + b]]) {
+      const [rx, ry] = this.rotate(gx, gy);
+      const x = (rx - ry) * (TW / 2);
+      const y = (rx + ry) * (this.th / 2);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    }
+    this.ox = this.pad - minX;
+    this.oy = this.top - minY;
+    this.pixelW = Math.ceil(maxX - minX + 2 * this.pad);
+    this.pixelH = Math.ceil(maxY - minY + this.top + this.depth + this.pad);
   }
 
   /** Grid point -> view-space point (rotated grid). */
   rotate(gx: number, gy: number): [number, number] {
-    switch (this.rot) {
-      case 1:
-        return [this.h - gy, gx];
-      case 2:
-        return [this.w - gx, this.h - gy];
-      case 3:
-        return [gy, this.w - gx];
-      default:
-        return [gx, gy];
-    }
+    const dx = gx - this.w / 2;
+    const dy = gy - this.h / 2;
+    return [this.cos * dx - this.sin * dy + this.rw / 2, this.sin * dx + this.cos * dy + this.rh / 2];
+  }
+
+  /** View-space point -> grid point. */
+  unrotate(rx: number, ry: number): { gx: number; gy: number } {
+    const dx = rx - this.rw / 2;
+    const dy = ry - this.rh / 2;
+    return { gx: this.cos * dx + this.sin * dy + this.w / 2, gy: -this.sin * dx + this.cos * dy + this.h / 2 };
   }
 
   /** Screen position of a view-space (already rotated) point. */
@@ -83,18 +109,7 @@ export class Board {
   unproject(sx: number, sy: number): { gx: number; gy: number } {
     const dx = (sx - this.ox) / (TW / 2);
     const dy = (sy - this.oy) / (this.th / 2);
-    const rx = (dx + dy) / 2;
-    const ry = (dy - dx) / 2;
-    switch (this.rot) {
-      case 1:
-        return { gx: ry, gy: this.h - rx };
-      case 2:
-        return { gx: this.w - rx, gy: this.h - ry };
-      case 3:
-        return { gx: this.w - ry, gy: rx };
-      default:
-        return { gx: rx, gy: ry };
-    }
+    return this.unrotate((dx + dy) / 2, (dy - dx) / 2);
   }
 
   /** Traces the diamond outline of a tile (optionally inset) as a new path. */

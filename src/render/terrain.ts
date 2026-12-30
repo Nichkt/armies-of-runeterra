@@ -1,8 +1,10 @@
 import type { GameState, MapTheme, StructureKind, TerrainId } from '../core/types';
 import { Board } from './iso';
+import { boulder, conifer, cragPeaks, deadTree, deciduous, drawSprite, grass, groundShadow, mushroom, palm, propSprite, shrub } from './flora';
+import { oilPaint } from './oil';
 import { renderModel, PX } from './m3/render';
 import { CORE_Y, inhibitorModel, nexusModel, turretModel } from './m3/structures';
-import { ball, curve, fbm, flat, glow, hash, hexRgb, limb, mix, OUTLINE, paint, polyPath, rand, rgba, shade, vnoise, type Ctx } from './paint';
+import { ball, fbm, flat, glow, hash, hexRgb, limb, mix, paint, polyPath, rand, rgba, shade, vnoise, type Ctx } from './paint';
 
 type Mat = 'grass' | 'forest' | 'hill' | 'rock' | 'road' | 'water' | 'deep' | 'sand' | 'ice' | 'mist' | 'sludge';
 
@@ -256,128 +258,15 @@ function paintGround(state: GameState, G: number, border: number): HTMLCanvasEle
 
 // ------------------------------------------------------------------ props
 
+/** Off while props are painted into cached sprites (their shadows are drawn on the ground). */
+let castShadows = true;
+
 function shadowAt(ctx: Ctx, x: number, y: number, rx: number, ry: number, a = 0.28): void {
+  if (!castShadows) return;
   ctx.fillStyle = `rgba(0,0,0,${a})`;
   ctx.beginPath();
   ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
-}
-
-function trunk(ctx: Ctx, x: number, y: number, s: number, h: number, color = '#5a3b22'): void {
-  polyPath(ctx, [x - 1.8 * s, y, x - 1.1 * s, y - h, x + 1.1 * s, y - h, x + 1.8 * s, y]);
-  paint(ctx, color, x - 2 * s, y - h, x + 2 * s, y, 0.8);
-}
-
-function treeRound(ctx: Ctx, x: number, y: number, s: number, dark: string, light: string, fruit: string | null): void {
-  shadowAt(ctx, x + 4 * s, y + 1, 10 * s, 4 * s);
-  trunk(ctx, x, y, s, 12 * s);
-  const blobs: [number, number, number][] = [
-    [-6, -15, 7],
-    [6, -14, 7],
-    [0, -19, 9],
-    [-3, -26, 7],
-    [4, -24, 6.5],
-  ];
-  blobs.forEach(([dx, dy, r], i) => ball(ctx, x + dx * s, y + dy * s, r * s, r * s * 0.92, i % 2 ? dark : light, 0.8));
-  if (fruit) {
-    ctx.fillStyle = fruit;
-    for (const [dx, dy] of [[-5, -17], [3, -21], [6, -13], [-1, -25]]) {
-      ctx.beginPath();
-      ctx.arc(x + dx * s, y + dy * s, 1.1 * s, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-
-function treeConifer(ctx: Ctx, x: number, y: number, s: number, dark: string, light: string, snow: boolean): void {
-  shadowAt(ctx, x + 4 * s, y + 1, 9 * s, 3.5 * s);
-  trunk(ctx, x, y, s, 7 * s, '#4a3626');
-  for (let k = 0; k < 3; k++) {
-    const by = y - 5 * s - k * 8 * s;
-    const hw = (11 - k * 2.6) * s;
-    const top = by - 13 * s;
-    flat(ctx, [x, top, x - hw, by, x, by + 2.5 * s], light);
-    flat(ctx, [x, top, x, by + 2.5 * s, x + hw, by], dark);
-    polyPath(ctx, [x, top, x - hw, by, x, by + 2.5 * s, x + hw, by]);
-    ctx.lineWidth = 0.8;
-    ctx.strokeStyle = OUTLINE;
-    ctx.stroke();
-    if (snow) {
-      flat(ctx, [x, top, x - hw * 0.45, top + 6 * s, x, top + 4.5 * s, x + hw * 0.45, top + 6 * s], '#f3f7fa');
-    }
-  }
-}
-
-function treeDead(ctx: Ctx, x: number, y: number, s: number, color: string, r: () => number): void {
-  shadowAt(ctx, x + 3 * s, y + 1, 8 * s, 3 * s);
-  const c = shade(color, 0.15);
-  curve(ctx, [x, y, x - 1 * s, y - 14 * s, x + 2 * s, y - 26 * s], c, 2.6 * s);
-  curve(ctx, [x - 0.5 * s, y - 12 * s, x - 8 * s, y - 18 * s, x - 11 * s, y - 26 * s], c, 1.6 * s);
-  curve(ctx, [x + 1 * s, y - 18 * s, x + 8 * s, y - 22 * s, x + 10 * s, y - 30 * s], c, 1.4 * s);
-  curve(ctx, [x - 7 * s, y - 19 * s, x - 4 * s, y - 25 * s], c, 1 * s);
-  if (r() < 0.35) glow(ctx, x, y - 2, 9 * s, '#3ddc97', 0.35);
-}
-
-function treePalm(ctx: Ctx, x: number, y: number, s: number, dark: string, light: string): void {
-  shadowAt(ctx, x + 6 * s, y + 1, 10 * s, 3.5 * s);
-  curve(ctx, [x, y, x + 2 * s, y - 14 * s, x + 6 * s, y - 28 * s], '#8a6a42', 2.6 * s);
-  const tx = x + 6 * s;
-  const ty = y - 28 * s;
-  for (const [dx, dy, col] of [
-    [-13, 4, dark],
-    [13, 6, dark],
-    [-10, -6, light],
-    [11, -5, light],
-    [0, 9, light],
-  ] as [number, number, string][]) {
-    curve(ctx, [tx, ty, tx + dx * 0.5 * s, ty + (dy - 6) * s * 0.5, tx + dx * s, ty + dy * s], col, 2.4 * s);
-  }
-  ball(ctx, tx, ty + 1, 2.2 * s, 2 * s, '#6a4a2a', 0.6);
-}
-
-function shroom(ctx: Ctx, x: number, y: number, s: number, cap: string): void {
-  shadowAt(ctx, x + 4 * s, y + 1, 9 * s, 3.5 * s);
-  polyPath(ctx, [x - 2.4 * s, y, x - 1.6 * s, y - 18 * s, x + 1.6 * s, y - 18 * s, x + 2.4 * s, y]);
-  paint(ctx, '#b8b49a', x - 3 * s, y - 18 * s, x + 3 * s, y, 0.8);
-  ctx.beginPath();
-  ctx.ellipse(x, y - 18 * s, 10 * s, 6 * s, 0, Math.PI, 0);
-  ctx.quadraticCurveTo(x, y - 14 * s, x - 10 * s, y - 18 * s);
-  paint(ctx, cap, x - 10 * s, y - 24 * s, x + 10 * s, y - 14 * s, 0.8);
-  ctx.fillStyle = '#c8ff5a';
-  for (const [dx, dy] of [[-5, -20], [2, -22], [5, -19]]) {
-    glow(ctx, x + dx * s, y + dy * s, 2.6 * s, '#b6ff3a', 0.8);
-  }
-}
-
-function crag(ctx: Ctx, x: number, y: number, s: number, color: string, snow: boolean, blunt = false): void {
-  shadowAt(ctx, x + 5 * s, y + 1, 14 * s, 5 * s, 0.3);
-  const peaks = blunt
-    ? [[-7, 15, 8], [5, 19, 9], [-1, 11, 7]]
-    : [[-8, 20, 7], [6, 25, 8], [-1, 31, 8], [11, 15, 6]];
-  for (const [dx, hgt, hw] of peaks) {
-    const bx = x + dx * s;
-    const tip = y - hgt * s;
-    const lw = hw * s;
-    const topW = blunt ? lw * 0.45 : 0;
-    const L = shade(color, 0.22);
-    const R = shade(color, -0.32);
-    flat(ctx, [bx - topW, tip, bx - lw, y - 1 * s, bx + 1 * s, y + 2 * s, bx + 1 * s, tip + 2 * s], L);
-    flat(ctx, [bx + topW, tip, bx + 1 * s, tip + 2 * s, bx + 1 * s, y + 2 * s, bx + lw, y - 2 * s], R);
-    if (blunt) flat(ctx, [bx - topW, tip, bx + topW, tip, bx + 1 * s, tip + 2 * s], shade(color, 0.35));
-    ctx.strokeStyle = rgba(shade(color, -0.6), 0.5);
-    ctx.lineWidth = 0.7;
-    ctx.beginPath();
-    ctx.moveTo(bx - lw * 0.4, y - hgt * s * 0.45);
-    ctx.lineTo(bx - lw * 0.1, y - hgt * s * 0.3);
-    ctx.stroke();
-    polyPath(ctx, [bx - topW, tip, bx - lw, y - 1 * s, bx + 1 * s, y + 2 * s, bx + lw, y - 2 * s, bx + topW, tip]);
-    ctx.lineWidth = 0.9;
-    ctx.strokeStyle = OUTLINE;
-    ctx.stroke();
-    if (snow && !blunt) {
-      flat(ctx, [bx, tip, bx - lw * 0.38, tip + hgt * s * 0.32, bx + 1 * s, tip + hgt * s * 0.25, bx + lw * 0.35, tip + hgt * s * 0.36], '#f2f6f9');
-    }
-  }
 }
 
 function mound(ctx: Ctx, x: number, y: number, s: number, color: string): void {
@@ -385,39 +274,6 @@ function mound(ctx: Ctx, x: number, y: number, s: number, color: string): void {
   ctx.ellipse(x, y, 22 * s, 9 * s, 0, Math.PI, 0);
   ctx.quadraticCurveTo(x, y + 4 * s, x - 22 * s, y);
   paint(ctx, color, x - 16 * s, y - 9 * s, x + 18 * s, y + 4 * s, 0, 0.25, -0.3);
-}
-
-function bush(ctx: Ctx, x: number, y: number, s: number, dark: string, light: string, berry: string | null): void {
-  shadowAt(ctx, x + 2 * s, y + 1, 7 * s, 2.5 * s, 0.25);
-  ball(ctx, x - 3 * s, y - 3 * s, 4 * s, 3.4 * s, dark, 0.7);
-  ball(ctx, x + 3 * s, y - 3 * s, 4 * s, 3.4 * s, dark, 0.7);
-  ball(ctx, x, y - 6 * s, 4.4 * s, 3.8 * s, light, 0.7);
-  if (berry) {
-    ctx.fillStyle = berry;
-    for (const [dx, dy] of [[-3, -4], [2, -7], [4, -3]]) {
-      ctx.beginPath();
-      ctx.arc(x + dx * s, y + dy * s, 0.9 * s, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-
-function rock(ctx: Ctx, x: number, y: number, s: number, color: string): void {
-  shadowAt(ctx, x + 2 * s, y + 1, 6 * s, 2.4 * s, 0.3);
-  polyPath(ctx, [x - 5 * s, y, x - 4 * s, y - 4 * s, x - 1 * s, y - 6 * s, x + 3 * s, y - 5 * s, x + 5 * s, y - 1 * s, x + 2 * s, y + 1.2 * s]);
-  paint(ctx, color, x - 5 * s, y - 6 * s, x + 5 * s, y + 1, 0.8);
-}
-
-function tuft(ctx: Ctx, x: number, y: number, s: number, color: string): void {
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.1 * s;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  for (const [dx, tx, ty] of [[-2, -4, -6], [0, 0, -7], [2, 4, -5.5], [-1, -2.5, -4], [1, 2.5, -4.5]]) {
-    ctx.moveTo(x + dx * s, y);
-    ctx.quadraticCurveTo(x + dx * s, y - 3 * s, x + tx * s, y + ty * s);
-  }
-  ctx.stroke();
 }
 
 function wisp(ctx: Ctx, x: number, y: number, s: number, color: string): void {
@@ -581,6 +437,61 @@ function bridgeDeck(ctx: Ctx, board: Board, state: GameState, x: number, y: numb
   }
 }
 
+/** One painted forest tree for the map's region (cached sprite + live ground shadow). */
+function forestTree(ctx: Ctx, themeId: MapTheme, ld: string, ll: string, kind: number, v: number, px: number, py: number, s: number, flip: boolean, flatK: number): void {
+  const seed = 101 + v * 37;
+  let key: string;
+  let paintFn: (c: Ctx, x: number, y: number) => void;
+  let extra: (() => void) | null = null;
+  const tree = (dark: string, light: string, dots: string | null = null, bark?: string) => {
+    key = `tree|${dark}|${light}|${dots}|${bark}|${v}`;
+    paintFn = (c, x, y) => deciduous(c, x, y, { dark, light, dots, bark, seed });
+  };
+  const pine = (dark: string, light: string, snow: boolean) => {
+    key = `pine|${dark}|${light}|${snow}|${v}`;
+    paintFn = (c, x, y) => conifer(c, x, y, { dark, light, snow, seed });
+  };
+  const dead = (bark: string) => {
+    key = `dead|${bark}|${v}`;
+    paintFn = (c, x, y) => deadTree(c, x, y, { bark, seed });
+  };
+  const palmT = () => {
+    key = `palm|${ld}|${ll}|${v}`;
+    paintFn = (c, x, y) => palm(c, x, y, { dark: ld, light: ll, seed });
+  };
+  const shroomT = (cap: string, glowCol: string) => {
+    key = `shroom|${cap}|${glowCol}|${v}`;
+    paintFn = (c, x, y) => mushroom(c, x, y, cap, glowCol, seed);
+  };
+  if (themeId === 'freljord') pine(ld, ll, true);
+  else if (themeId === 'shadow') {
+    dead('#3b3a34');
+    if (kind < 0.35) extra = () => glow(ctx, px, py - 2, 9 * s, '#3ddc97', 0.35);
+  } else if (themeId === 'shurima') palmT();
+  else if (themeId === 'zaun') kind < 0.55 ? shroomT(kind < 0.3 ? '#4a7a5a' : '#6a4a7a', '#b6ff3a') : tree('#3a4a24', '#5a6a30');
+  else if (themeId === 'ionia') kind < 0.55 ? tree(ld, ll, null, '#4a3030') : tree('#3f6e2a', '#6a9a40');
+  else if (themeId === 'bilgewater') kind < 0.6 ? palmT() : tree(ld, ll, '#f2c94c');
+  else if (themeId === 'noxus') kind < 0.5 ? dead('#4a3a2a') : pine('#2a2e1e', '#44482c', false);
+  else if (themeId === 'bandle') kind < 0.45 ? shroomT(kind < 0.2 ? '#e0503a' : '#3a8ae0', '#fff3a0') : tree(ld, ll, '#ff7ab0');
+  else if (themeId === 'icathia') {
+    if (kind < 0.5) shroomT('#7a2a9a', '#d06aff');
+    else {
+      key = `crystal|${v}`;
+      paintFn = (c, x, y) => crystal(c, x, y, 1.3, '#d06aff', '#6a2a9a');
+    }
+  } else if (themeId === 'piltover') tree(ld, ll);
+  else if (kind < 0.3) pine('#244a2a', '#3c6e3a', false);
+  else tree(ld, ll, kind > 0.75 ? '#c8302a' : null);
+  groundShadow(ctx, px, py, 13 * s, flatK, 0.32);
+  const sp = propSprite(key!, 64, 64, 32, 56, (c, x, y) => {
+    castShadows = false;
+    paintFn(c, x, y);
+    castShadows = true;
+  });
+  drawSprite(ctx, sp, px, py, s, flip);
+  extra?.();
+}
+
 function tileProps(state: GameState, board: Board, x: number, y: number, props: Prop[], ctx: Ctx): void {
   const t = state.terrain[y * state.width + x];
   const th = THEMES[state.theme];
@@ -599,53 +510,64 @@ function tileProps(state: GameState, board: Board, x: number, y: number, props: 
   }
   if (hasStructure) return;
   const jit = () => (r() - 0.5) * 0.14;
+  const moss = th.snow ? null : shade(th.ground.grass[1], -0.1);
+  const stone = (px: number, py: number, s: number, color: string) => {
+    const v = Math.floor(hash(x, y, 77) * 3);
+    groundShadow(ctx, px, py, 7 * s, board.flat, 0.3);
+    drawSprite(ctx, propSprite(`rock|${color}|${moss}|${v}`, 16, 12, 8, 9, (c, xx, yy) => boulder(c, xx, yy, color, 500 + v, moss), 1), px, py, s);
+  };
+  const blades = (px: number, py: number, s: number, color: string) => {
+    const v = Math.floor(hash(x, y, 78) * 3);
+    drawSprite(ctx, propSprite(`grass|${color}|${v}`, 14, 12, 7, 11, (c, xx, yy) => grass(c, xx, yy, color, 700 + v), 0), px, py, s);
+  };
   switch (t) {
     case 'forest': {
-      const slots = [[0.3, 0.28], [0.72, 0.3], [0.28, 0.7], [0.7, 0.72], [0.5, 0.5]];
+      const slots = [[0.28, 0.26], [0.72, 0.28], [0.26, 0.7], [0.7, 0.72], [0.5, 0.5]];
       const n = 4 + (r() < 0.5 ? 1 : 0);
       for (let k = 0; k < n; k++) {
         const [fx, fy] = slots[k];
-        const s = 0.75 + r() * 0.35;
+        const s = (0.75 + r() * 0.35) * 0.82;
         const kind = r();
-        add(fx + jit(), fy + jit(), (px, py) => {
-          if (themeId === 'freljord') treeConifer(ctx, px, py, s, ld, ll, true);
-          else if (themeId === 'shadow') treeDead(ctx, px, py, s, ld, r);
-          else if (themeId === 'shurima') treePalm(ctx, px, py, s, ld, ll);
-          else if (themeId === 'zaun') kind < 0.55 ? shroom(ctx, px, py, s, kind < 0.3 ? '#4a7a5a' : '#6a4a7a') : treeRound(ctx, px, py, s * 0.9, '#3a4a24', '#5a6a30', null);
-          else if (themeId === 'ionia') kind < 0.55 ? treeRound(ctx, px, py, s, ld, ll, null) : treeRound(ctx, px, py, s, '#3f6e2a', '#6a9a40', null);
-          else if (themeId === 'bilgewater') kind < 0.6 ? treePalm(ctx, px, py, s, ld, ll) : treeRound(ctx, px, py, s, ld, ll, '#f2c94c');
-          else if (themeId === 'noxus') kind < 0.5 ? treeDead(ctx, px, py, s, '#4a3a2a', () => 1) : treeConifer(ctx, px, py, s, '#2a2e1e', '#44482c', false);
-          else if (themeId === 'bandle') kind < 0.45 ? shroom(ctx, px, py, s * 1.1, kind < 0.2 ? '#e0503a' : '#3a8ae0') : treeRound(ctx, px, py, s, ld, ll, '#ff7ab0');
-          else if (themeId === 'icathia') kind < 0.5 ? shroom(ctx, px, py, s, '#7a2a9a') : crystal(ctx, px, py, s * 1.2, '#d06aff', '#6a2a9a');
-          else if (themeId === 'piltover') treeRound(ctx, px, py, s * 0.9, ld, ll, null);
-          else if (kind < 0.3) treeConifer(ctx, px, py, s, '#244a2a', '#3c6e3a', false);
-          else treeRound(ctx, px, py, s, ld, ll, kind > 0.75 ? '#c8302a' : null);
-        });
+        const v = Math.floor(r() * 4);
+        const flip = r() < 0.5;
+        add(fx + jit(), fy + jit(), (px, py) => forestTree(ctx, themeId, ld, ll, kind, v, px, py, s, flip, board.flat));
       }
       break;
     }
     case 'mountain': {
       const blunt = themeId === 'shurima';
-      add(0.48 + jit(), 0.52 + jit(), (px, py) => crag(ctx, px, py, 0.95 + r() * 0.2, th.crag, th.snow, blunt));
-      if (r() < 0.7) add(0.25, 0.75, (px, py) => crag(ctx, px, py, 0.55 + r() * 0.15, th.crag, th.snow, blunt));
-      if (r() < 0.6) add(0.78, 0.72, (px, py) => crag(ctx, px, py, 0.5 + r() * 0.15, th.crag, th.snow, blunt));
+      const big = (px: number, py: number, s: number, v: number) => {
+        groundShadow(ctx, px, py, 18 * s, board.flat, 0.34, 0.3);
+        const sp = propSprite(`crag|${th.crag}|${th.snow}|${blunt}|${v}`, 72, 52, 36, 44, (c, x, y) => cragPeaks(c, x, y, th.crag, th.snow, blunt, 900 + v));
+        drawSprite(ctx, sp, px, py, s, v % 2 === 1);
+      };
+      add(0.48 + jit(), 0.52 + jit(), (px, py) => big(px, py, 0.95 + r() * 0.2, Math.floor(r() * 3)));
+      if (r() < 0.7) add(0.25, 0.75, (px, py) => big(px, py, 0.55 + r() * 0.15, 3 + Math.floor(r() * 2)));
+      if (r() < 0.6) add(0.78, 0.72, (px, py) => big(px, py, 0.5 + r() * 0.15, 3 + Math.floor(r() * 2)));
       break;
     }
     case 'hills': {
       const hc = th.ground.hill[1];
       add(0.5, 0.55, (px, py) => mound(ctx, px, py, 0.95, hc));
       add(0.3, 0.35, (px, py) => mound(ctx, px, py, 0.55, shade(hc, -0.05)));
-      if (r() < 0.6) add(0.72, 0.75, (px, py) => rock(ctx, px, py, 0.8, th.crag));
-      if (r() < 0.6) add(0.25 + jit(), 0.7, (px, py) => tuft(ctx, px, py, 1, shade(th.ground.grass[0], -0.2)));
+      if (r() < 0.6) add(0.72, 0.75, (px, py) => stone(px, py, 0.8, th.crag));
+      if (r() < 0.6) add(0.25 + jit(), 0.7, (px, py) => blades(px, py, 1, shade(th.ground.grass[0], -0.2)));
       break;
     }
     case 'plains': {
       const roll = r();
       const fx = 0.25 + r() * 0.5;
       const fy = 0.25 + r() * 0.5;
-      if (roll < 0.12) add(fx, fy, (px, py) => rock(ctx, px, py, 0.8 + r() * 0.4, th.crag));
-      else if (roll < 0.26 && themeId !== 'freljord') add(fx, fy, (px, py) => bush(ctx, px, py, 1, shade(ld, -0.1), ll, r() < 0.35 ? '#c8302a' : null));
-      else if (roll < 0.46) add(fx, fy, (px, py) => tuft(ctx, px, py, 1, shade(th.ground.grass[0], -0.25)));
+      if (roll < 0.12) add(fx, fy, (px, py) => stone(px, py, 0.8 + r() * 0.4, th.crag));
+      else if (roll < 0.26 && themeId !== 'freljord') {
+        const berry = r() < 0.35 ? '#c8302a' : null;
+        const v = Math.floor(r() * 3);
+        add(fx, fy, (px, py) => {
+          groundShadow(ctx, px, py, 8, board.flat, 0.26);
+          drawSprite(ctx, propSprite(`shrub|${themeId}|${berry}|${v}`, 24, 18, 12, 15, (c, x, y) => shrub(c, x, y, { dark: shade(ld, -0.1), light: ll, dots: berry, seed: 300 + v }), 1), px, py);
+        });
+      }
+      else if (roll < 0.46) add(fx, fy, (px, py) => blades(px, py, 1, shade(th.ground.grass[0], -0.25)));
       else if (roll < 0.52 && themeId === 'shadow') add(fx, fy, (px, py) => grave(ctx, px, py, 1));
       else if (roll < 0.52 && themeId === 'zaun') add(fx, fy, (px, py) => pipe(ctx, px, py, 0.9));
       else if (roll < 0.52 && themeId === 'piltover') add(fx, fy, (px, py) => lamp(ctx, px, py, 1));
@@ -660,7 +582,7 @@ function tileProps(state: GameState, board: Board, x: number, y: number, props: 
     case 'sand': {
       const roll = r();
       if (roll < 0.15) add(0.3 + r() * 0.4, 0.3 + r() * 0.4, (px, py) => cactus(ctx, px, py, 1));
-      else if (roll < 0.3) add(0.3 + r() * 0.4, 0.3 + r() * 0.4, (px, py) => rock(ctx, px, py, 0.8, '#b88a5c'));
+      else if (roll < 0.3) add(0.3 + r() * 0.4, 0.3 + r() * 0.4, (px, py) => stone(px, py, 0.8, '#b88a5c'));
       const p = at(0.5, 0.5);
       props.push({
         y: p.y - 50,
@@ -707,10 +629,10 @@ function tileProps(state: GameState, board: Board, x: number, y: number, props: 
           ctx.fill();
           ball(ctx, px + 1, py - 1.5, 1.6, 1.4, '#f4b8cf', 0.5);
         });
-      } else if (r() < 0.06) add(0.5, 0.5, (px, py) => rock(ctx, px, py, 0.9, th.crag));
+      } else if (r() < 0.06) add(0.5, 0.5, (px, py) => stone(px, py, 0.9, th.crag));
       break;
     case 'road':
-      if (r() < 0.15) add(0.3 + r() * 0.4, 0.3 + r() * 0.4, (px, py) => rock(ctx, px, py, 0.4, th.crag));
+      if (r() < 0.15) add(0.3 + r() * 0.4, 0.3 + r() * 0.4, (px, py) => stone(px, py, 0.4, th.crag));
       break;
     default:
       break;
@@ -787,92 +709,53 @@ export interface BoardLayer {
   board: Board;
 }
 
-/** Renders the static isometric board: frame, painted ground and props. */
-export function buildBoard(state: GameState, rot = 0, tilt?: number): BoardLayer {
-  const board = new Board(state.width, state.height, rot, tilt);
-  const th = THEMES[state.theme];
-  const c = document.createElement('canvas');
-  c.width = board.pixelW;
-  c.height = board.pixelH;
-  const ctx = c.getContext('2d')!;
-  const b = board.border;
-  const G = state.width * state.height > 500 ? 26 : 32;
-  const ground = paintGround(state, G, b);
+let groundKey = '';
+let groundTex: HTMLCanvasElement | null = null;
 
-  // Front thickness of the floating board (view space, so it is always the front edges).
-  const RW = board.rw;
-  const RH = board.rh;
-  const W = board.projectView(-b, RH + b);
-  const S = board.projectView(RW + b, RH + b);
-  const E = board.projectView(RW + b, -b);
-  const d = board.depth;
-  const stone = th.stone;
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
-  ctx.filter = 'blur(10px)';
-  polyPath(ctx, [W.x, W.y + 8, S.x, S.y + 8, E.x, E.y + 8, E.x, E.y + d + 14, S.x, S.y + d + 14, W.x, W.y + d + 14]);
-  ctx.fill();
-  ctx.filter = 'none';
-  polyPath(ctx, [W.x, W.y, S.x, S.y, S.x, S.y + d, W.x, W.y + d]);
-  paint(ctx, shade(stone, -0.3), W.x, W.y, S.x, S.y + d, 1, 0.1, -0.3);
-  polyPath(ctx, [S.x, S.y, E.x, E.y, E.x, E.y + d, S.x, S.y + d]);
-  paint(ctx, shade(stone, -0.48), S.x, S.y, E.x, E.y + d, 1, 0.1, -0.3);
-  // Block seams on the front faces.
-  ctx.strokeStyle = 'rgba(30,25,20,0.45)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let k = 0; k <= RW + 1; k++) {
-    const p = board.projectView(-b + k + (b % 1), RH + b);
-    if (p.x >= S.x) break;
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x, p.y + d);
+/**
+ * Grid-space ground for the whole board (frame included): painted materials, dappled light,
+ * carved glyphs, then brushed over with the oil filter. Cached, since it doesn't depend on the view.
+ */
+function groundTexture(state: GameState, G: number, b: number): HTMLCanvasElement {
+  const key = `${state.mapId}|${state.theme}|${state.width}x${state.height}|${G}|${state.terrain.join(',')}`;
+  if (groundTex && key === groundKey) return groundTex;
+  const c = paintGround(state, G, b);
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  const gw = c.width;
+  const gh = c.height;
+  // Fine dappled light so large plains don't read as flat colour.
+  ctx.globalCompositeOperation = 'soft-light';
+  for (let i = 0; i < state.width * state.height * 0.6; i++) {
+    const px = hash(i, 7, 31) * gw;
+    const py = hash(i, 9, 37) * gh;
+    const r = G * (0.5 + hash(i, 3, 41) * 1.1);
+    const rg = ctx.createRadialGradient(px, py, 0, px, py, r);
+    const lightP = hash(i, 5, 43) > 0.5;
+    rg.addColorStop(0, lightP ? 'rgba(255,250,220,0.28)' : 'rgba(0,10,30,0.22)');
+    rg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = rg;
+    ctx.fillRect(px - r, py - r, r * 2, r * 2);
   }
-  for (let k = 0; k <= RH + 1; k++) {
-    const p = board.projectView(RW + b, RH + b - k - (b % 1));
-    if (p.x <= S.x) continue;
-    ctx.moveTo(p.x, p.y);
-    ctx.lineTo(p.x, p.y + d);
-  }
-  ctx.stroke();
-
-  // Ground (square texture projected onto the diamond).
-  const k = 1 / G;
-  ctx.save();
-  // Affine map from grid space to screen, derived from three projected points (works for any rotation).
-  const o = board.project(0, 0);
-  const ux = board.project(1, 0);
-  const uy = board.project(0, 1);
-  ctx.setTransform((ux.x - o.x) * k, (ux.y - o.y) * k, (uy.x - o.x) * k, (uy.y - o.y) * k, o.x, o.y);
-  ctx.translate(-b * G, -b * G);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(ground, 0, 0);
-  // Broad sunlight pass: warm light pooled toward the screen's upper-left, cool shade toward the front.
-  {
-    const gw = (state.width + 2 * b) * G;
-    const gh = (state.height + 2 * b) * G;
-    const inv = ctx.getTransform().inverse();
-    const sun = inv.transformPoint(new DOMPoint(board.pixelW * 0.25, board.pixelH * 0.15));
-    const shadeP = inv.transformPoint(new DOMPoint(board.pixelW * 0.75, board.pixelH * 0.95));
-    const lg = ctx.createLinearGradient(sun.x, sun.y, shadeP.x, shadeP.y);
-    lg.addColorStop(0, 'rgba(255,236,190,0.16)');
-    lg.addColorStop(0.45, 'rgba(255,236,190,0)');
-    lg.addColorStop(1, 'rgba(20,30,70,0.2)');
-    ctx.fillStyle = lg;
-    ctx.fillRect(0, 0, gw, gh);
-    // Fine dappled light so large plains don't read as flat colour.
-    ctx.globalCompositeOperation = 'soft-light';
-    for (let i = 0; i < state.width * state.height * 0.6; i++) {
-      const px = hash(i, 7, 31) * gw;
-      const py = hash(i, 9, 37) * gh;
-      const r = G * (0.5 + hash(i, 3, 41) * 1.1);
-      const rg = ctx.createRadialGradient(px, py, 0, px, py, r);
-      const lightP = hash(i, 5, 43) > 0.5;
-      rg.addColorStop(0, lightP ? 'rgba(255,250,220,0.28)' : 'rgba(0,10,30,0.22)');
-      rg.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = rg;
-      ctx.fillRect(px - r, py - r, r * 2, r * 2);
-    }
-    ctx.globalCompositeOperation = 'source-over';
+  ctx.globalCompositeOperation = 'source-over';
+  // Loose brush strokes laid over the grass and earth, like a painted backdrop.
+  const R = rand(state.width * 31 + state.height * 7);
+  for (let i = 0; i < state.width * state.height * 5; i++) {
+    const px = R() * gw;
+    const py = R() * gh;
+    const u = px / G - b;
+    const v = py / G - b;
+    if (u < 0 || v < 0 || u >= state.width || v >= state.height) continue;
+    const t = state.terrain[Math.floor(v) * state.width + Math.floor(u)];
+    if (t === 'water' || t === 'deep' || t === 'bridge') continue;
+    const len = G * (0.18 + R() * 0.3);
+    const ang = -0.5 + (R() - 0.5) * 0.6;
+    ctx.strokeStyle = R() < 0.55 ? 'rgba(255,246,210,0.07)' : 'rgba(10,20,10,0.07)';
+    ctx.lineWidth = G * (0.05 + R() * 0.06);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.quadraticCurveTo(px + Math.cos(ang) * len * 0.5, py + Math.sin(ang) * len * 0.5 - G * 0.03, px + Math.cos(ang) * len, py + Math.sin(ang) * len);
+    ctx.stroke();
   }
   // Glyphs carved into the frame, one per segment.
   const gs = G * 0.24;
@@ -886,27 +769,122 @@ export function buildBoard(state: GameState, rot = 0, tilt?: number): BoardLayer
     glyph(ctx, Math.floor(hash(3, j, 5) * 6) + n++, mid, (j + 0.5 + b) * G, gs);
     glyph(ctx, Math.floor(hash(4, j, 5) * 6) + n++, (state.width + b) * G + mid, (j + 0.5 + b) * G, gs);
   }
-  // Soft inner shadow under the raised frame (the back edges in the current view).
+  oilPaint(c, Math.max(2, Math.round(G / 11)), 0.9);
+  groundKey = key;
+  groundTex = c;
+  return c;
+}
+
+/** Renders the static isometric board: frame, painted ground and props. `angle` is the view turn in radians. */
+export function buildBoard(state: GameState, angle = 0, tilt?: number): BoardLayer {
+  const board = new Board(state.width, state.height, angle, tilt);
+  const th = THEMES[state.theme];
+  const c = document.createElement('canvas');
+  c.width = board.pixelW;
+  c.height = board.pixelH;
+  const ctx = c.getContext('2d')!;
+  const b = board.border;
+  const G = state.width * state.height > 500 ? 26 : 32;
+  const ground = groundTexture(state, G, b);
+  const W = state.width;
+  const H = state.height;
+  const o = board.project(0, 0);
+  /** Screen direction of a grid-space vector. */
+  const dir = (dx: number, dy: number) => {
+    const p = board.project(dx, dy);
+    return { x: p.x - o.x, y: p.y - o.y };
+  };
+
+  // Floating board: soft drop shadow, then the front-facing thickness faces of the stone slab.
+  const corners: [number, number][] = [[-b, -b], [W + b, -b], [W + b, H + b], [-b, H + b]];
+  const P = corners.map(([x, y]) => board.project(x, y));
+  const d = board.depth;
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.filter = 'blur(10px)';
+  for (const off of [8, d + 14]) {
+    polyPath(ctx, P.flatMap((p) => [p.x, p.y + off]));
+    ctx.fill();
+  }
+  ctx.filter = 'none';
+  const normals: [number, number][] = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+  ctx.lineWidth = 1;
+  for (let e = 0; e < 4; e++) {
+    const n = dir(normals[e][0], normals[e][1]);
+    if (n.y <= 0.01) continue;
+    const A = P[e];
+    const B = P[(e + 1) % 4];
+    polyPath(ctx, [A.x, A.y, B.x, B.y, B.x, B.y + d, A.x, A.y + d]);
+    const lit = Math.max(0, Math.min(1, 0.5 - n.x / (Math.hypot(n.x, n.y) * 2)));
+    paint(ctx, shade(th.stone, -0.5 + lit * 0.25), Math.min(A.x, B.x), Math.min(A.y, B.y), Math.max(A.x, B.x), Math.max(A.y, B.y) + d, 1, 0.1, -0.3);
+    // Block seams, one per tile along the edge.
+    const [ax, ay] = corners[e];
+    const [bx, by] = corners[(e + 1) % 4];
+    const len = Math.hypot(bx - ax, by - ay);
+    ctx.strokeStyle = 'rgba(30,25,20,0.45)';
+    ctx.beginPath();
+    for (let k = 1; k < len; k++) {
+      const t = (k - (b % 1)) / len;
+      const p = board.project(ax + (bx - ax) * t, ay + (by - ay) * t);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x, p.y + d);
+    }
+    ctx.stroke();
+  }
+
+  // Ground (square texture projected onto the board through the grid -> screen affine map).
+  const k = 1 / G;
+  ctx.save();
+  const ux = dir(1, 0);
+  const uy = dir(0, 1);
+  ctx.setTransform(ux.x * k, ux.y * k, uy.x * k, uy.y * k, o.x, o.y);
+  ctx.translate(-b * G, -b * G);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(ground, 0, 0);
+  // Broad sunlight pass: warm light pooled toward the screen's upper-left, cool shade toward the front.
+  {
+    const gw = (W + 2 * b) * G;
+    const gh = (H + 2 * b) * G;
+    const inv = ctx.getTransform().inverse();
+    const sun = inv.transformPoint(new DOMPoint(board.pixelW * 0.25, board.pixelH * 0.15));
+    const shadeP = inv.transformPoint(new DOMPoint(board.pixelW * 0.75, board.pixelH * 0.95));
+    const lg = ctx.createLinearGradient(sun.x, sun.y, shadeP.x, shadeP.y);
+    lg.addColorStop(0, 'rgba(255,236,190,0.16)');
+    lg.addColorStop(0.45, 'rgba(255,236,190,0)');
+    lg.addColorStop(1, 'rgba(20,30,70,0.2)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, gw, gh);
+  }
+  // Soft inner shadow under the raised frame along the back edges of the current view.
   const sd = G * 0.35;
-  const yEdge = rot === 1 || rot === 2 ? (state.height + b) * G : b * G;
-  const ySign = rot === 1 || rot === 2 ? -1 : 1;
-  const sh = ctx.createLinearGradient(0, yEdge, 0, yEdge + ySign * sd);
-  sh.addColorStop(0, 'rgba(0,0,0,0.35)');
-  sh.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = sh;
-  ctx.fillRect(b * G, Math.min(yEdge, yEdge + ySign * sd), state.width * G, sd);
-  const xEdge = rot >= 2 ? (state.width + b) * G : b * G;
-  const xSign = rot >= 2 ? -1 : 1;
-  const sh2 = ctx.createLinearGradient(xEdge, 0, xEdge + xSign * sd, 0);
-  sh2.addColorStop(0, 'rgba(0,0,0,0.35)');
-  sh2.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = sh2;
-  ctx.fillRect(Math.min(xEdge, xEdge + xSign * sd), b * G, sd, state.height * G);
+  const inner: [number, number, number, number, number, number][] = [
+    // x0, y0, x1, y1 of the map edge (grid px, frame excluded), then its outward normal.
+    [0, 0, W, 0, 0, -1],
+    [W, 0, W, H, 1, 0],
+    [0, H, W, H, 0, 1],
+    [0, 0, 0, H, -1, 0],
+  ];
+  for (const [x0, y0, x1, y1, nx, ny] of inner) {
+    const n = dir(nx, ny);
+    const back = -n.y / Math.hypot(n.x, n.y);
+    if (back <= 0.05) continue;
+    const a = 0.35 * Math.min(1, back * 1.4);
+    const ex = (x0 + b) * G;
+    const ey = (y0 + b) * G;
+    const g = ctx.createLinearGradient(ex, ey, ex - nx * sd, ey - ny * sd);
+    g.addColorStop(0, `rgba(0,0,0,${a})`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    const rx = Math.min(x0, x1) + b;
+    const ry = Math.min(y0, y1) + b;
+    if (ny) ctx.fillRect(rx * G, ny < 0 ? ry * G : ry * G - sd, (x1 - x0) * G, sd);
+    else ctx.fillRect(nx < 0 ? rx * G : rx * G - sd, ry * G, sd, (y1 - y0) * G);
+  }
   ctx.restore();
 
   // Props, back to front.
   const props: Prop[] = [];
-  for (let y = 0; y < state.height; y++) for (let x = 0; x < state.width; x++) tileProps(state, board, x, y, props, ctx);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) tileProps(state, board, x, y, props, ctx);
   props.sort((p, q) => p.y - q.y);
   for (const p of props) p.draw();
   return { canvas: c, board };
@@ -1031,15 +1009,47 @@ export function starfield(w: number, h: number, themeId: MapTheme): HTMLCanvasEl
   ctx.fillRect(0, 0, w, h);
   const neb = THEMES[themeId].nebula;
   const r = rand(Math.round(w * 13 + h));
-  for (let i = 0; i < 5; i++) {
-    const x = r() * w;
-    const y = r() * h;
-    const rr = (0.15 + r() * 0.25) * Math.max(w, h);
-    const ng = ctx.createRadialGradient(x, y, 0, x, y, rr);
-    ng.addColorStop(0, rgba(i % 2 ? neb : mix(neb, '#3a2a6a', 0.5), 0.12));
-    ng.addColorStop(1, rgba(neb, 0));
-    ctx.fillStyle = ng;
-    ctx.fillRect(0, 0, w, h);
+  // Painted nebula: sweeping brush strokes at half resolution, brushed over with the oil filter.
+  {
+    const k = 0.5;
+    const pc = document.createElement('canvas');
+    pc.width = Math.max(1, Math.ceil(w * k));
+    pc.height = Math.max(1, Math.ceil(h * k));
+    const p = pc.getContext('2d', { willReadFrequently: true })!;
+    p.scale(k, k);
+    for (let i = 0; i < 5; i++) {
+      const x = r() * w;
+      const y = r() * h;
+      const rr = (0.15 + r() * 0.25) * Math.max(w, h);
+      const ng = p.createRadialGradient(x, y, 0, x, y, rr);
+      ng.addColorStop(0, rgba(i % 2 ? neb : mix(neb, '#3a2a6a', 0.5), 0.16));
+      ng.addColorStop(1, rgba(neb, 0));
+      p.fillStyle = ng;
+      p.fillRect(0, 0, w, h);
+    }
+    p.lineCap = 'round';
+    const bands = 3;
+    for (let bnd = 0; bnd < bands; bnd++) {
+      let x = -0.1 * w;
+      let y = (0.15 + r() * 0.7) * h;
+      const col = [neb, mix(neb, '#6a4aa0', 0.5), mix(neb, '#d8a070', 0.35)][bnd];
+      for (let i = 0; i < 70; i++) {
+        const nx = x + (0.02 + r() * 0.04) * w;
+        const ny = y + (r() - 0.5) * 0.06 * h;
+        p.strokeStyle = rgba(r() < 0.25 ? mix(col, '#ffffff', 0.4) : col, 0.05 + r() * 0.08);
+        p.lineWidth = (0.03 + r() * 0.08) * Math.min(w, h);
+        p.beginPath();
+        p.moveTo(x, y);
+        p.quadraticCurveTo((x + nx) / 2, (y + ny) / 2 + (r() - 0.5) * 30, nx, ny);
+        p.stroke();
+        x = nx;
+        y = ny;
+      }
+    }
+    oilPaint(pc, 4, 1);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(pc, 0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
   }
   const count = Math.round((w * h) / 2600);
   for (let i = 0; i < count; i++) {

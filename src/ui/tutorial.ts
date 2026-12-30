@@ -36,7 +36,7 @@ const champId = (s: GameState) => s.players[ME].champion;
 const STEPS: Step[] = [
   {
     title: 'Welcome, Summoner',
-    text: 'This short tutorial walks you through a duel. Drag the board (or use the arrow keys) to look around, scroll to zoom, and press Q or ] to rotate the view. The minimap in the corner jumps the camera when clicked.',
+    text: 'This short tutorial walks you through a duel. Drag the board (or use the arrow keys) to look around, scroll to zoom, and hold the middle mouse button (or twist two fingers) to turn and tilt the view. The minimap in the corner jumps the camera when clicked.',
   },
   {
     title: 'Select your champion',
