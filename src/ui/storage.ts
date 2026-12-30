@@ -15,6 +15,10 @@ export interface Settings {
   rotation: number;
   /** Synthesized sound effects. */
   sound: boolean;
+  /** Background music. */
+  music: boolean;
+  /** Music volume, 0-1. */
+  musicVolume: number;
   /** Announcer voice (speech synthesis) for banners. */
   voice: boolean;
   /** Chosen announcer voice name ('' = best available). */
@@ -83,7 +87,7 @@ export const storage = {
   },
   resetCampaign: () => write(CAMPAIGN, null),
   settings(): Settings {
-    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, tilt: 0.5, sound: true, voice: true, voiceName: '', weather: true, dayNight: true, followAI: true, tutorialDone: false };
+    const d: Settings = { animSpeed: 1, confirmEndTurn: true, autoSelect: true, rotation: 0, tilt: 0.5, sound: true, music: true, musicVolume: 0.35, voice: true, voiceName: '', weather: true, dayNight: true, followAI: true, tutorialDone: false };
     try {
       return { ...d, ...JSON.parse(read(SETTINGS) ?? '{}') };
     } catch {

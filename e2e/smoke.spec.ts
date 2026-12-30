@@ -28,6 +28,10 @@ test('title screen shows menu and fan disclaimer', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /Armies of Runeterra/ })).toBeVisible();
   await expect(page.getByTestId('skirmish')).toBeVisible();
   await expect(page.getByText(/isn't endorsed by Riot Games/).first()).toBeVisible();
+  // Music toggle on the title screen is remembered.
+  await page.getByTestId('music-toggle').click();
+  await expect(page.getByTestId('music-toggle')).toContainText('Music off');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('aor.settings') ?? '{}').music)).toBe(false);
 });
 
 test('skirmish: pick a champion, act with it, summon at a Nexus, end turn, AI plays', async ({ page }) => {

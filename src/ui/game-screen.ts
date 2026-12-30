@@ -1742,7 +1742,7 @@ export class GameScreen {
         storage.saveSettings(this.settings);
       },
     });
-    const toggle = (key: 'sound' | 'voice' | 'weather' | 'dayNight' | 'followAI', label: string, apply: () => void) =>
+    const toggle = (key: 'sound' | 'music' | 'voice' | 'weather' | 'dayNight' | 'followAI', label: string, apply: () => void) =>
       h(
         'label',
         { class: 'setting' },
@@ -1759,6 +1759,20 @@ export class GameScreen {
         ` ${label}`,
       );
     const applyAudio = () => audio.configure(this.settings.sound, this.settings.voice, this.settings.voiceName);
+    const applyMusic = () => audio.music(this.settings.music, this.settings.musicVolume);
+    const vol = h('input', {
+      type: 'range',
+      min: '0',
+      max: '1',
+      step: '0.05',
+      value: String(this.settings.musicVolume),
+      'data-testid': 'music-volume',
+      oninput: (e: Event) => {
+        this.settings.musicVolume = Number((e.target as HTMLInputElement).value);
+        storage.saveSettings(this.settings);
+        applyMusic();
+      },
+    });
     const box = h(
       'div',
       { class: 'menu' },
@@ -1782,6 +1796,8 @@ export class GameScreen {
       h('label', { class: 'setting' }, autoSel, ' Auto-select the next unit after each action'),
       toggle('followAI', 'Camera follows enemy moves', () => undefined),
       toggle('sound', 'Sound effects', applyAudio),
+      toggle('music', 'Music', applyMusic),
+      h('label', { class: 'setting' }, 'Music volume ', vol),
       toggle('voice', 'Announcer voice', applyAudio),
       this.voicePicker(),
       toggle('weather', 'Weather effects', () => (this.renderer.showWeather = this.settings.weather)),

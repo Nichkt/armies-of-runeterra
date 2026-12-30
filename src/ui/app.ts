@@ -11,6 +11,7 @@ import { mapPreview } from '../render/terrain';
 import { unitIcon } from '../render/sprites';
 import { button, clear, h, modal, toast } from './dom';
 import { GameScreen } from './game-screen';
+import { audio } from './audio';
 import { storage } from './storage';
 import { Coach, tutorialGame } from './tutorial';
 import { HeroLineup, TitleBattle } from './title-scene';
@@ -39,6 +40,30 @@ export class App {
 
   constructor(root: HTMLElement) {
     this.root = root;
+    const st = storage.settings();
+    audio.configure(st.sound, st.voice, st.voiceName);
+    audio.music(st.music, st.musicVolume);
+  }
+
+  /** Corner toggle for the background music; shows the current track while it plays. */
+  private musicToggle(): HTMLElement {
+    const label = () => {
+      const st = storage.settings();
+      const t = audio.nowPlaying();
+      return st.music ? `\u266a ${t ? `${t.title} \u00b7 ${t.artist}` : 'Music on'}` : '\u266a Music off';
+    };
+    const btn = button(label(), () => {
+      const st = storage.settings();
+      st.music = !st.music;
+      storage.saveSettings(st);
+      audio.music(st.music, st.musicVolume);
+      btn.textContent = label();
+    }, 'music-toggle', { 'data-testid': 'music-toggle', title: 'Background music: Riot Games Music, Sessions: Diana' });
+    const timer = window.setInterval(() => {
+      if (!btn.isConnected) window.clearInterval(timer);
+      else btn.textContent = label();
+    }, 1000);
+    return btn;
   }
 
   private reset(): void {
@@ -89,6 +114,7 @@ export class App {
           lineup,
         ),
         caption,
+        this.musicToggle(),
         h('p', { class: 'disclaimer' }, DISCLAIMER),
       ),
     );

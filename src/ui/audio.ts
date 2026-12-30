@@ -1,6 +1,7 @@
 /**
- * Synthesized sound effects (WebAudio, no audio files) and a speech-synthesis announcer.
- * Both are best-effort: browsers without audio support simply stay silent.
+ * Sound effects (royalty-free Pixabay samples, with synthesized fallbacks), background music
+ * (Riot Games Music "Sessions: Diana", creator-safe) and a speech-synthesis announcer.
+ * All best-effort: browsers without audio support simply stay silent.
  */
 export type Sfx =
   | 'step'
@@ -36,6 +37,98 @@ let soundOn = true;
 let voiceOn = true;
 let lastStep = 0;
 
+const BASE = `${import.meta.env.BASE_URL}audio/`;
+/** Effects that have a recorded sample; the rest (rapid UI ticks, footsteps) stay synthesized. */
+const SAMPLED: Sfx[] = [
+  'slash', 'heavy', 'arrow', 'gun', 'magic', 'explode', 'hit', 'death', 'capture', 'summon', 'ult', 'ultImpact',
+  'stun', 'shield', 'turret', 'rank', 'gold', 'turn', 'heal', 'poison', 'demolish', 'victory', 'defeat',
+];
+/** Combat sounds get a little random pitch so repeated hits don't sound copy-pasted. */
+const VARY = new Set<Sfx>(['slash', 'heavy', 'arrow', 'gun', 'magic', 'hit', 'death', 'turret', 'explode', 'gold']);
+const GAIN: Partial<Record<Sfx, number>> = { victory: 0.8, defeat: 0.8, turn: 0.6, gold: 0.7, poison: 0.7, death: 0.8 };
+const samples = new Map<Sfx, AudioBuffer>();
+let samplesRequested = false;
+
+function loadSamples(a: AudioContext): void {
+  if (samplesRequested || typeof fetch !== 'function') return;
+  samplesRequested = true;
+  for (const name of SAMPLED) {
+    fetch(`${BASE}${name}.mp3`)
+      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+      .then((b) => a.decodeAudioData(b))
+      .then((buf) => samples.set(name, buf))
+      .catch(() => undefined);
+  }
+}
+
+function playSample(name: Sfx): boolean {
+  const buf = samples.get(name);
+  if (!buf || !ac || !master) return false;
+  const src = ac.createBufferSource();
+  src.buffer = buf;
+  if (VARY.has(name)) src.playbackRate.value = 0.92 + Math.random() * 0.16;
+  const g = ac.createGain();
+  g.gain.value = GAIN[name] ?? 1;
+  src.connect(g).connect(master);
+  src.start();
+  return true;
+}
+
+// ------------------------------------------------------------------ music
+
+export const MUSIC_TRACKS = [
+  { file: 'elysian', title: 'Elysian', artist: 'Laxcity' },
+  { file: 'forest-lullaby', title: 'Forest Lullaby', artist: 'BID\u00d8' },
+  { file: 'hyperions-tale', title: "Hyperion's Tale.", artist: 'chromonicci' },
+  { file: 'polaris', title: 'Polaris.', artist: 'chromonicci' },
+];
+let musicOn = true;
+let musicVol = 0.35;
+let musicEl: HTMLAudioElement | null = null;
+let order: number[] = [];
+let unlocked = false;
+
+function nextTrack(): void {
+  if (!musicEl) return;
+  if (!order.length) {
+    order = MUSIC_TRACKS.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+  }
+  musicEl.src = `${BASE}music/${MUSIC_TRACKS[order.shift()!].file}.mp3`;
+  void musicEl.play().catch(() => undefined);
+}
+
+function syncMusic(): void {
+  if (typeof Audio === 'undefined') return;
+  if (!musicOn || !unlocked) {
+    musicEl?.pause();
+    return;
+  }
+  if (!musicEl) {
+    musicEl = new Audio();
+    musicEl.preload = 'auto';
+    musicEl.addEventListener('ended', nextTrack);
+    musicEl.volume = musicVol;
+    nextTrack();
+    return;
+  }
+  musicEl.volume = musicVol;
+  if (musicEl.paused) void musicEl.play().catch(() => undefined);
+}
+
+/** Browsers only allow audio after a user gesture: start music (and warm up effects) on the first one. */
+function unlock(): void {
+  if (unlocked) return;
+  unlocked = true;
+  ['pointerdown', 'keydown'].forEach((t) => window.removeEventListener(t, unlock, true));
+  syncMusic();
+  context();
+}
+if (typeof window !== 'undefined') ['pointerdown', 'keydown'].forEach((t) => window.addEventListener(t, unlock, true));
+
 function context(): AudioContext | null {
   if (!soundOn) return null;
   if (!ac) {
@@ -49,6 +142,7 @@ function context(): AudioContext | null {
       noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
       const d = noiseBuf.getChannelData(0);
       for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      loadSamples(ac);
     } catch {
       ac = null;
       return null;
@@ -210,6 +304,17 @@ export const audio = {
     preferredVoice = voiceName;
     if (!voice) window.speechSynthesis?.cancel();
   },
+  /** Background music on/off and volume (0-1). */
+  music(on: boolean, volume = musicVol): void {
+    musicOn = on;
+    musicVol = Math.max(0, Math.min(1, volume));
+    syncMusic();
+  },
+  /** The track playing right now, for a "now playing" credit. */
+  nowPlaying(): (typeof MUSIC_TRACKS)[number] | null {
+    if (!musicEl || musicEl.paused) return null;
+    return MUSIC_TRACKS.find((t) => musicEl!.src.endsWith(`/${t.file}.mp3`)) ?? null;
+  },
   /** English voices, most natural-sounding first. */
   voices(): SpeechSynthesisVoice[] {
     if (!('speechSynthesis' in window)) return [];
@@ -226,6 +331,8 @@ export const audio = {
       lastStep = now;
     }
     try {
+      context();
+      if (playSample(name)) return;
       RECIPES[name]();
     } catch {
       /* audio is best-effort */

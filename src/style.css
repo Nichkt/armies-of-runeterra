@@ -1919,3 +1919,17 @@ select:disabled {
 .game.compact .side .info {
   min-height: 0;
 }
+
+.music-toggle {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 3;
+  max-width: 46vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85em;
+  padding: 6px 12px;
+  background: rgba(1, 10, 19, 0.6);
+}

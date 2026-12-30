@@ -93,6 +93,38 @@ e2e/         Playwright smoke tests
 
 The graphics follow *Armies of Gielinor*'s look: a raised isometric board floating over a starfield, with a carved stone rim, plus low-poly 3D unit and building models (built with Three.js and pre-rendered into isometric sprites) with team rings. Every model is redesigned for Runeterra: Demacian knights in silver and blue, Noxian legionnaires, Piltover hextech golems, Zaunite chem-tanks, Shurima's sun colossi, Freljord drakes and Baron Nashor. Every unit has an attack animation that matches its weapon: blades lunge and slash, hammers smash with a screen shake, archers loose arrows, gunners fire bullets and cannonballs, mages cast bolts and beams, beasts bite and claw, and dragons breathe. All art is drawn procedurally in code, and the game uses no Riot Games assets.
 
+## Audio credits
+
+**Music:** four tracks from [Riot Games Music, *Sessions: Diana*](https://www.youtube.com/watch?v=mtv8WkYyK0s), part of Riot's [Creator-Safe](https://www.riotgames.com/en/riot-music-creator-safe-guidelines) collection: *Elysian* (Laxcity), *Forest Lullaby* (BID\u00d8), *Hyperion's Tale.* (chromonicci) and *Polaris.* (chromonicci). The tracks play in shuffled order. The music can be turned off with the \u266a button on the title screen, or in the in-game Menu, which also sets the volume.
+
+**Sound effects:** royalty-free clips from [Pixabay](https://pixabay.com/sound-effects/) under the [Pixabay Content License](https://pixabay.com/service/license-summary/), trimmed and loudness-matched. Clicks and footsteps are still synthesized in WebAudio, and every clip falls back to a synthesized version if it can't load.
+
+| Effect | Source | Author |
+| --- | --- | --- |
+| slash | [Sword Slash and Swing](https://pixabay.com/sound-effects/film-special-effects-sword-slash-and-swing-185432/) | DavidDumaisAudio |
+| heavy | [Hard Heavy Impact](https://pixabay.com/sound-effects/film-special-effects-hard-heavy-impact-515256/) | DRAGON-STUDIO |
+| arrow | [Arrow Swish_03](https://pixabay.com/sound-effects/film-special-effects-arrow-swish-03-306040/) | DJARTMUSIC |
+| gun | [Single Pistol Gunshot 3](https://pixabay.com/sound-effects/film-special-effects-single-pistol-gunshot-3-101923/) | freesound_community |
+| magic | [Spell Casting](https://pixabay.com/sound-effects/film-special-effects-spell-casting-229208/) | Universfield |
+| explode | [Explosion Sound Effect](https://pixabay.com/sound-effects/film-special-effects-explosion-sound-effect-425455/) | DRAGON-STUDIO |
+| hit | [Combat Impact](https://pixabay.com/sound-effects/film-special-effects-combat-impact-352458/) | Universfield |
+| death | [Body fall](https://pixabay.com/sound-effects/film-special-effects-body-fall-47877/) | freesound_community |
+| capture | [Game Bonus](https://pixabay.com/sound-effects/film-special-effects-game-bonus-144751/) | Universfield |
+| summon | [Summoning Spell](https://pixabay.com/sound-effects/film-special-effects-summoning-spell-645293/) | Chisper |
+| ult | [energy charge (2)](https://pixabay.com/sound-effects/film-special-effects-energy-charge-2-482499/) | Yodguard |
+| ultImpact | [Cinematic Boom 01](https://pixabay.com/sound-effects/film-special-effects-cinematic-boom-01-414572/) | DRAGON-STUDIO |
+| stun | [Stunned_02](https://pixabay.com/sound-effects/film-special-effects-stunned-02-99826/) | freesound_community |
+| shield | [Sci Fi Energy Shield Activation](https://pixabay.com/sound-effects/film-special-effects-sci-fi-energy-shield-activation-566095/) | Vadim_Makes_Sound |
+| turret | [Sci-Fi Weapon Laser Shot 04](https://pixabay.com/sound-effects/film-special-effects-sci-fi-weapon-laser-shot-04-316416/) | DavidDumaisAudio |
+| rank | [Level Up 05](https://pixabay.com/sound-effects/film-special-effects-level-up-05-326133/) | Universfield |
+| gold | [Coin Drop](https://pixabay.com/sound-effects/film-special-effects-coin-drop-229314/) | Universfield |
+| turn | [New Notification 012](https://pixabay.com/sound-effects/film-special-effects-new-notification-012-363675/) | Universfield |
+| heal | [Heal Sound 2](https://pixabay.com/sound-effects/film-special-effects-heal-sound-2-409138/) | freesound_gamestudio |
+| poison | [Acid Bubbling](https://pixabay.com/sound-effects/film-special-effects-acid-bubbling-105397/) | freesound_community |
+| demolish | [Building collapse](https://pixabay.com/sound-effects/film-special-effects-building-collapse-384812/) | ECO-ART |
+| victory | [- Victory Bell Success Fanfare](https://pixabay.com/sound-effects/musical-victory-bell-success-fanfare-576275/) | Emand_Edroff |
+| defeat | [Game Over Classic](https://pixabay.com/sound-effects/musical-game-over-classic-206486/) | Audley_Fergine |
+
 ## Disclaimer
 
 Armies of Runeterra is a non-commercial fan project. It isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc. The gameplay is inspired by *Armies of Gielinor* by Jagex, and this project isn't affiliated with Jagex.
