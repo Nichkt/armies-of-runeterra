@@ -1,4 +1,5 @@
 import { rankOf } from '../core/stats';
+import { captureProgress } from '../core/queries';
 import type { GameEvent, GameState, Point, Unit, UnitDef } from '../core/types';
 import { canSee, isConcealed, teamOf, visibleTiles } from '../core/vision';
 import { getDef } from '../data/units';
@@ -8,6 +9,9 @@ import { Board, TILT_DEFAULT, TILT_MAX, TILT_MIN, TW } from './iso';
 import { chargeFx, drawStatus, shieldBurstFx, shockwaveFx, stunBurstFx, ultColor, ultShotFx } from './ult-fx';
 import { ANCHOR_X, ANCHOR_Y, SPRITE_H, SPRITE_W, spriteVariant, unitSprite } from './sprites';
 import { buildBoard, drawStructure, starfield, structureCoreY } from './terrain';
+import { drawPlant, drawSprout } from './plant-art';
+import { ULT_SCRIPTS, type Director, type UltScript } from './ult-scripts';
+import type { PlantKind } from '../core/types';
 
 type P2 = { x: number; y: number };
 
@@ -38,6 +42,11 @@ interface VisualUnit {
   /** Death animations: lean (radians) and how far it has sunk into the ground. */
   rot: number;
   sink: number;
+  /** Ultimate choreography: height above ground, size, squash/stretch and spin. */
+  air: number;
+  scale: number;
+  sq: number;
+  spin: number;
 }
 
 type DeathStyle = 'topple' | 'explode' | 'dissolve' | 'burrow' | 'fall';
@@ -120,6 +129,11 @@ export class Renderer {
   private fxSeed = 0;
   private ultFx: { tiles: Point[]; start: number; dur: number; color: string } | null = null;
   private screenFlash: { start: number; dur: number; color: string } | null = null;
+  /** View twist (see twistBy), camera punch-in, and the ultimate cinematic overlay level (0-1). */
+  twist = 0;
+  private twistAnim = 0;
+  private punchV = 0;
+  private cine = 0;
   private raf = 0;
   private dpr = 1;
   camX = 0;
@@ -146,6 +160,8 @@ export class Renderer {
   private fogLayer: HTMLCanvasElement | null = null;
   private fogDirty = true;
   private backs = new Map<number, boolean>();
+  /** Plants as currently shown (lags the game state while events play). */
+  private plantVis = new Map<number, { x: number; y: number; kind: PlantKind; grown: boolean; growAt?: number }>();
   private camTarget: { x: number; y: number } | null = null;
   private weather: Weather;
   /** Cosmetic toggles. */
@@ -314,6 +330,37 @@ export class Renderer {
     this.clampCamera();
   }
 
+  /**
+   * Free twist of the view (radians, within ±45°) shown as a rotation of the ground plane about the
+   * screen centre. Past 45° it hands over to the next quarter-turn view, which matches exactly, so
+   * a drag can spin the board continuously. Returns the quarter turns taken.
+   */
+  twistBy(d: number): number {
+    this.twistAnim++;
+    this.twist += d;
+    let steps = 0;
+    while (this.twist > Math.PI / 4) {
+      this.rotate(1);
+      this.twist -= Math.PI / 2;
+      steps++;
+    }
+    while (this.twist < -Math.PI / 4) {
+      this.rotate(-1);
+      this.twist += Math.PI / 2;
+      steps--;
+    }
+    return steps;
+  }
+
+  /** Eases the twist back to the current quarter-turn view (always the nearest, as |twist| ≤ 45°). */
+  settleTwist(): void {
+    const id = ++this.twistAnim;
+    const from = this.twist;
+    void this.tween(200, (t) => {
+      if (id === this.twistAnim) this.twist = from * (1 - t) * (1 - t);
+    });
+  }
+
   get tilt(): number {
     return this.tiltV;
   }
@@ -375,6 +422,8 @@ export class Renderer {
     }
     for (const id of [...this.facing.keys()]) if (!this.units.has(id)) this.facing.delete(id);
     for (const id of [...this.backs.keys()]) if (!this.units.has(id)) this.backs.delete(id);
+    this.plantVis.clear();
+    for (const p of state.plants ?? []) this.plantVis.set(p.y * state.width + p.x, { x: p.x, y: p.y, kind: p.kind, grown: p.regrow === undefined });
     this.refreshVision();
   }
 
@@ -400,6 +449,10 @@ export class Renderer {
       walk: -1,
       rot: 0,
       sink: 0,
+      air: 0,
+      scale: 1,
+      sq: 0,
+      spin: 0,
     };
   }
 
@@ -533,6 +586,8 @@ export class Renderer {
       case 'status':
         return !this.tileVisible(e);
       case 'death':
+      case 'plant':
+      case 'plantGrow':
         return !this.tileVisible(e);
       case 'summon':
       case 'respawn': {
@@ -748,6 +803,13 @@ export class Renderer {
       case 'summon':
         await this.appear(e.unitId);
         return;
+      case 'captureStart': {
+        const col = this.state.players[e.owner]?.color ?? '#c8aa6e';
+        this.spawnFx(captureFx(this.board.center(e.x, e.y), col), this.ms(600));
+        this.float(e.x, e.y, 'Capturing... (1/2)', col);
+        await sleep(this.ms(260));
+        return;
+      }
       case 'capture': {
         const col = this.state.players[e.owner]?.color ?? '#c8aa6e';
         this.spawnFx(captureFx(this.board.center(e.x, e.y), col), this.ms(900));
@@ -757,6 +819,18 @@ export class Renderer {
       }
       case 'ult': {
         await this.playUlt(e);
+        return;
+      }
+      case 'plant': {
+        await this.playPlant(e);
+        return;
+      }
+      case 'plantGrow': {
+        const pv = this.plantVis.get(e.y * this.state.width + e.x);
+        if (pv) {
+          pv.grown = true;
+          pv.growAt = performance.now();
+        }
         return;
       }
       case 'status': {
@@ -786,17 +860,125 @@ export class Renderer {
     }
   }
 
-  /** Champion ultimate: charge-up, the shot, then a screen-shaking impact over the whole area. */
+  /**
+   * Champion ultimate: the scene darkens into a letterboxed cinematic, then the champion's own
+   * choreography plays (see ult-scripts.ts), falling back to a generic charge, shot and shockwave.
+   */
   private async playUlt(e: Extract<GameEvent, { type: 'ult' }>): Promise<void> {
     const v = this.units.get(e.unitId);
     const def = v ? getDef(v.defId) : null;
     const color = def ? ultColor(def) : '#ffd76a';
-    const u = def?.ult;
     this.autoFocus(e);
+    this.float(e.x, e.y, e.name.toUpperCase() + '!', color, 24);
+    void this.tween(this.ms(260), (t) => (this.cine = Math.max(this.cine, t)));
+    const script = def ? ULT_SCRIPTS[def.name] : undefined;
+    // Let the splash banner sweep out before the show starts.
+    await sleep(this.ms(820));
+    try {
+      if (script && v && def) await this.directUlt(script, e, v, def, color);
+      else await this.playUltGeneric(e);
+    } finally {
+      if (v) {
+        v.ox = 0;
+        v.oy = 0;
+        v.air = 0;
+        v.scale = 1;
+        v.sq = 0;
+        v.spin = 0;
+        v.alpha = 1;
+        v.flash = 0;
+      }
+      void this.tween(this.ms(380), (t) => (this.cine = Math.min(this.cine, 1 - t)));
+    }
+  }
+
+  private async directUlt(script: UltScript, e: Extract<GameEvent, { type: 'ult' }>, v: VisualUnit, def: UnitDef, color: string): Promise<void> {
+    const board = this.board;
+    const centre = (p: Point) => board.center(p.x, p.y);
+    const cc = centre(e);
+    const area = e.area.map(centre);
+    const target = e.target ? centre(e.target) : null;
+    const focus = area.length ? { x: area.reduce((s, p) => s + p.x, 0) / area.length, y: area.reduce((s, p) => s + p.y, 0) / area.length } : cc;
+    const aim = e.target ?? (e.area.length ? e.area[e.area.length - 1] : null);
+    if (aim) this.face(v.id, aim.x - e.x, aim.y - e.y);
+    const dir = this.facing.get(v.id) ?? 1;
+    const body = bodyHeight(def);
+    const mend = def.ult?.kind === 'mend';
+    const victims = mend ? [] : [...this.units.values()].filter((u) => u !== v && u.owner !== v.owner && e.area.some((p) => p.x === u.x && p.y === u.y));
+    // Charge-up: the champion glows while energy gathers.
+    const charge = this.ms(360);
+    this.spawnFx(chargeFx(cc, color, ++this.fxSeed), charge * 1.4);
+    v.flashColor = 'white';
+    await this.tween(charge, (t) => (v.flash = Math.sin(t * Math.PI) * 0.8));
+    const col = this.state.players[v.owner]?.color ?? '#888';
+    const d: Director = {
+      c: cc,
+      hand: { x: cc.x + dir * 8, y: cc.y - body * 0.75 },
+      color,
+      area,
+      target,
+      focus,
+      caster: v,
+      victims,
+      flat: board.flat,
+      tw: TW,
+      wait: (ms) => sleep(this.ms(ms)),
+      tween: (ms, f) => this.tween(this.ms(ms), f),
+      fx: (draw, ms) => this.spawnFx(draw, this.ms(ms)),
+      impact: (kind, at, scale = 1) => this.spawnFx(impactFx(kind, at, { x: at.x, y: at.y + 14 }, color, dir, scale, ++this.fxSeed), this.ms(IMPACT_MS[kind] * 1.2)),
+      shake: (n) => (this.shake = Math.max(this.shake, n)),
+      flash: (c = color, ms = 380) => (this.screenFlash = { start: performance.now(), dur: this.ms(ms), color: c }),
+      punch: (n) =>
+        void this.tween(this.ms(420), (t) => (this.punchV = n * (t < 0.15 ? t / 0.15 : (1 - t) ** 2 / 0.7225))).then(() => (this.punchV = 0)),
+      tiles: (ms = 1100) => (this.ultFx = { tiles: e.area, start: performance.now(), dur: this.ms(ms), color }),
+      ghost: (ox, oy, alpha = 0.5, ms = 300) => {
+        const img = unitSprite(def, col, this.backs.get(v.id) ?? false);
+        const fdir = this.facing.get(v.id) ?? 1;
+        this.spawnFx((ctx, p) => {
+          ctx.globalAlpha = alpha * (1 - p);
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.translate(cc.x + ox, cc.y + 2 + oy);
+          ctx.scale(fdir, 1);
+          ctx.drawImage(img, -ANCHOR_X, -ANCHOR_Y, SPRITE_W, SPRITE_H);
+        }, this.ms(ms));
+      },
+      hit: (power = 14, from) => {
+        for (const u of victims) {
+          const uc = centre(u);
+          const src = from ?? cc;
+          const dx = uc.x - src.x;
+          const dy = uc.y - src.y;
+          const len = Math.hypot(dx, dy) || 1;
+          u.flashColor = 'red';
+          void this.tween(this.ms(360), (t) => {
+            const k = Math.sin(t * Math.PI);
+            u.flash = 1 - t;
+            u.air = k * power * 0.7;
+            u.ox = (dx / len) * k * Math.min(10, power * 0.4);
+            u.oy = (dy / len) * k * Math.min(10, power * 0.4) * board.flat;
+            u.sq = t < 0.3 ? -0.15 : 0.08 * k;
+          }).then(() => {
+            u.air = 0;
+            u.ox = 0;
+            u.oy = 0;
+            u.sq = 0;
+          });
+        }
+      },
+      seed: () => ++this.fxSeed,
+    };
+    await script(d);
+  }
+
+  /** Generic ultimate: charge-up, the shot, then a screen-shaking impact over the whole area. */
+  private async playUltGeneric(e: Extract<GameEvent, { type: 'ult' }>): Promise<void> {
+    const v = this.units.get(e.unitId);
+    const def = v ? getDef(v.defId) : null;
+    const color = def ? ultColor(def) : '#ffd76a';
+    const u = def?.ult;
     const cc = this.board.center(e.x, e.y);
     const body = def ? bodyHeight(def) : 30;
     const from = { x: cc.x, y: cc.y - body * 0.7 };
-    this.float(e.x, e.y, e.name.toUpperCase() + '!', color, 24);
     const charge = this.ms(480);
     this.spawnFx(chargeFx(cc, color, ++this.fxSeed), charge * 1.4);
     if (v) {
@@ -832,6 +1014,33 @@ export class Renderer {
     this.screenFlash = { start: performance.now(), dur: this.ms(420), color };
     this.shake = Math.max(this.shake, u?.kind === 'mend' && !u.pulse ? 4 : 13);
     await sleep(this.ms(380));
+  }
+
+  /** A unit uses a plant: the plant pops with its own effect before the heal/damage/shield lands. */
+  private async playPlant(e: Extract<GameEvent, { type: 'plant' }>): Promise<void> {
+    const pv = this.plantVis.get(e.y * this.state.width + e.x);
+    if (pv) pv.grown = false;
+    const c = this.board.center(e.x, e.y);
+    const seed = ++this.fxSeed;
+    this.autoFocus(e);
+    if (e.kind === 'honeyfruit') {
+      this.spawnFx(impactFx('burst', { x: c.x, y: c.y - 14 }, c, '#ffc94a', 1, 1.2, seed), this.ms(IMPACT_MS.burst));
+      this.spawnFx(plantMotesFx(c, '255,210,90', seed, 46), this.ms(900));
+      this.float(e.x, e.y, 'Honeyfruit', '#ffd76a', 14);
+      await sleep(this.ms(320));
+    } else if (e.kind === 'blastcone') {
+      this.spawnFx(impactFx('explode', { x: c.x, y: c.y - 16 }, c, '#ff8a2a', 1, 1.7, seed), this.ms(IMPACT_MS.explode * 1.2));
+      this.spawnFx(shockwaveFx(c, '#ff9a3a', TW * 1.15, seed), this.ms(650));
+      this.spawnFx(dustFx(c, seed, '#9a8060'), this.ms(600));
+      this.shake = Math.max(this.shake, 7);
+      this.float(e.x, e.y, 'Blast Cone!', '#ffb36a', 16);
+      await sleep(this.ms(380));
+    } else {
+      this.spawnFx(shockwaveFx(c, '#b98cff', TW * 2.4, seed), this.ms(1100));
+      this.spawnFx(plantMotesFx(c, '200,160,255', seed, 70), this.ms(1200));
+      this.float(e.x, e.y, "Scryer's Bloom", '#d7c0ff', 14);
+      await sleep(this.ms(340));
+    }
   }
 
   private spawnFx(draw: Fx['draw'], dur: number): void {
@@ -958,6 +1167,17 @@ export class Renderer {
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     this.background();
     ctx.save();
+    if (this.twist || this.punchV) {
+      const f = board.flat;
+      ctx.translate(this.viewW / 2, this.viewH / 2);
+      if (this.punchV) ctx.scale(1 + this.punchV, 1 + this.punchV);
+      if (this.twist) {
+        ctx.scale(1, f);
+        ctx.rotate(this.twist);
+        ctx.scale(1, 1 / f);
+      }
+      ctx.translate(-this.viewW / 2, -this.viewH / 2);
+    }
     const sx = this.shake ? (Math.random() - 0.5) * 2 * this.shake : 0;
     const sy = this.shake ? (Math.random() - 0.5) * 2 * this.shake : 0;
     this.shake = this.shake < 0.2 ? 0 : this.shake * 0.86;
@@ -967,6 +1187,10 @@ export class Renderer {
     ctx.imageSmoothingQuality = 'high';
     this.drawStretched(this.layer, this.layerTilt);
     if (this.fogLayer) this.drawStretched(this.fogLayer, this.fogTilt);
+    if (this.cine > 0) {
+      ctx.fillStyle = `rgba(6,4,16,${0.42 * this.cine})`;
+      ctx.fillRect(-this.layer.width, -this.layer.height, this.layer.width * 3, this.layer.height * 3);
+    }
 
     const w = state.width;
     const h = this.highlights;
@@ -1125,8 +1349,34 @@ export class Renderer {
           if (dim) ctx.filter = 'brightness(0.5) saturate(0.6)';
           drawStructure(ctx, s.kind, s.owner === null ? null : state.players[s.owner].color, c.x, c.y, t, state.theme);
           if (dim) ctx.filter = 'none';
+          const cap = s.capturing && !dim ? captureProgress(state, s) : null;
+          if (cap) this.drawCaptureProgress(ctx, c, state.players[cap.owner]?.color ?? '#c8aa6e', t);
         },
       });
+    }
+    if (this.plantVis.size) {
+      const occupied = new Set(shown.map((v) => Math.round(v.y) * w + Math.round(v.x)));
+      const flat = board.flat;
+      for (const [k, pv] of this.plantVis) {
+        if (!this.tileExplored(pv.x, pv.y)) continue;
+        const c = board.center(pv.x, pv.y);
+        // Shuffle aside when a unit stands on it so both stay readable.
+        const px = occupied.has(k) ? c.x + 17 : c.x;
+        const py = occupied.has(k) ? c.y - 5 : c.y;
+        const dim = !this.tileVisible(pv);
+        items.push({
+          depth: py - 0.5,
+          draw: () => {
+            if (dim) ctx.filter = 'brightness(0.55) saturate(0.6)';
+            if (pv.grown) {
+              const g = pv.growAt ? Math.min(1, (now - pv.growAt) / 600) : 1;
+              const ease = g < 1 ? 1 + Math.sin(g * Math.PI) * 0.25 - (1 - g) : 1;
+              drawPlant(ctx, pv.kind, px, py, t, flat, Math.max(0.05, ease), k % 7);
+            } else drawSprout(ctx, pv.kind, px, py, t, flat);
+            if (dim) ctx.filter = 'none';
+          },
+        });
+      }
     }
     const cx = state.width / 2;
     const cy = state.height / 2;
@@ -1206,6 +1456,12 @@ export class Renderer {
       }
     }
     if (this.showWeather) this.weather.draw(ctx, this.viewW, this.viewH, now);
+    if (this.cine > 0) {
+      const bar = Math.min(this.viewH * 0.075, 56) * this.cine;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, this.viewW, bar);
+      ctx.fillRect(0, this.viewH - bar, this.viewW, bar);
+    }
     if (this.screenFlash) {
       const f = this.screenFlash;
       const age = (now - f.start) / f.dur;
@@ -1219,6 +1475,56 @@ export class Renderer {
         ctx.fillRect(0, 0, this.viewW, this.viewH);
       }
     }
+  }
+
+  /** A half-claimed structure: a ring filled halfway in the capturer's colour and a raised pennant. */
+  private drawCaptureProgress(ctx: CanvasRenderingContext2D, c: { x: number; y: number }, color: string, t: number): void {
+    const f = this.board.flat;
+    const r = 30;
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(1, f);
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8 + Math.sin(t / 220) * 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2);
+    ctx.stroke();
+    ctx.restore();
+    // Pennant on a pole, fluttering.
+    const px = c.x + r * 0.95;
+    const py = c.y - 6;
+    ctx.save();
+    ctx.strokeStyle = '#2a2016';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px, py - 30);
+    ctx.stroke();
+    const wv = Math.sin(t / 160) * 2;
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(px, py - 30);
+    ctx.quadraticCurveTo(px + 8, py - 28 + wv, px + 16, py - 25 + wv);
+    ctx.quadraticCurveTo(px + 8, py - 21 - wv, px, py - 20);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.font = 'bold 10px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff3c4';
+    ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+    ctx.lineWidth = 3;
+    ctx.strokeText('1/2', px, py + 9);
+    ctx.fillText('1/2', px, py + 9);
+    ctx.restore();
   }
 
   private drawUnit(v: VisualUnit, t: number, cx: number, cy: number): void {
@@ -1257,7 +1563,17 @@ export class Renderer {
       tilt = Math.sin(v.walk * Math.PI * 2) * (gallop ? 0.09 : 0.05);
     } else if (v.walk >= 0) tilt = 0.12;
     const breathe = v.walk < 0 && v.alpha === 1 ? 1 + Math.sin(t * 2.1 + v.id * 1.7) * 0.014 : 1;
-    ctx.translate(c.x + v.ox, c.y + 2 - lift + v.oy - bob);
+    if (v.air > 0.5 && !flies) {
+      ctx.save();
+      ctx.translate(c.x + v.ox, c.y + v.oy);
+      ctx.scale(1, this.board.flat);
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(5, 14 - v.air * 0.08), 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(0,0,0,0.3)';
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.translate(c.x + v.ox, c.y + 2 - lift + v.oy - bob - v.air);
     if (v.sink) {
       ctx.beginPath();
       ctx.rect(-SPRITE_W, -SPRITE_H * 2, SPRITE_W * 2, SPRITE_H * 2);
@@ -1265,7 +1581,10 @@ export class Renderer {
       ctx.translate(0, v.sink);
     }
     ctx.rotate(v.rot + tilt * dir);
-    ctx.scale(dir, breathe);
+    // Spin reads as the sprite turning edge-on and back.
+    const turn = v.spin ? Math.cos(v.spin) : 1;
+    const sx = dir * v.scale * (1 - v.sq * 0.5) * (Math.abs(turn) < 0.15 ? Math.sign(turn || 1) * 0.15 : turn);
+    ctx.scale(sx, breathe * v.scale * (1 + v.sq));
     ctx.drawImage(img, -ANCHOR_X, -ANCHOR_Y, SPRITE_W, SPRITE_H);
     if (v.flash > 0) {
       ctx.globalAlpha = v.alpha * v.flash * (v.flashColor === 'red' ? 0.7 : 1);
@@ -1377,4 +1696,25 @@ export class Renderer {
       ctx.stroke();
     }
   }
+}
+
+/** Glowing motes rising and spreading from a point. */
+function plantMotesFx(c: P2, rgb: string, seed: number, spread: number): Fx['draw'] {
+  const motes = Array.from({ length: 16 }, (_, i) => {
+    const r = Math.sin(seed * 97.3 + i * 12.9) * 43758.5;
+    const f = r - Math.floor(r);
+    return { a: (i / 16) * Math.PI * 2 + f, d: 0.4 + f * 0.6, s: 1.2 + f * 1.6 };
+  });
+  return (ctx, p) => {
+    for (const m of motes) {
+      const x = c.x + Math.cos(m.a) * spread * m.d * p;
+      const y = c.y - 10 + Math.sin(m.a) * spread * m.d * p * 0.5 - p * 34;
+      ctx.globalAlpha = 1 - p;
+      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.beginPath();
+      ctx.arc(x, y, m.s * (1 - p * 0.4), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  };
 }

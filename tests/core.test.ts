@@ -385,7 +385,7 @@ describe('champions and ultimates', () => {
     place(s, 0, 'demacia-ranger', 0, 0);
     const opt = summonOptions(s, 0).find((o) => o.def.id === GAREN);
     expect(opt && !opt.locked).toBe(true);
-    expect(summonOptions(s, 0).some((o) => o.def.id === 'demacia-lux')).toBe(false);
+    expect(summonOptions(s, 0).find((o) => o.def.id === 'demacia-lux')?.locked).toMatch(/ladder/);
   });
 
   it('caps mastery at 10 for two-region armies and 11 for a single region', () => {

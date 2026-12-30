@@ -10,7 +10,7 @@ export const SPRITE_H = 120;
 export const ANCHOR_X = 60;
 export const ANCHOR_Y = 104;
 /** Supersampling factor so sprites stay crisp when zoomed. */
-const RES = 2;
+const RES = 3;
 
 const cache = new Map<string, HTMLCanvasElement>();
 
@@ -21,7 +21,7 @@ function blank(): HTMLCanvasElement {
   return c;
 }
 
-/** The unit drawn facing right, feet at (ANCHOR_X, ANCHOR_Y) in logical px (canvas is RES× larger). */
+/** The unit drawn facing right, feet at (ANCHOR_X, ANCHOR_Y) in logical px (canvas is RES?? larger). */
 export function unitSprite(def: UnitDef, teamColor: string, back = false): HTMLCanvasElement {
   const key = `${def.id}|${teamColor}${back ? '|back' : ''}`;
   let c = cache.get(key);
@@ -32,7 +32,7 @@ export function unitSprite(def: UnitDef, teamColor: string, back = false): HTMLC
   return c;
 }
 
-/** A high-resolution render of a unit (title screen hero art); same layout as unitSprite but `res`× larger. */
+/** A high-resolution render of a unit (title screen hero art); same layout as unitSprite but `res`?? larger. */
 export function heroSprite(def: UnitDef, teamColor: string, res = 6, yaw = 0): HTMLCanvasElement {
   const key = `hero|${def.id}|${teamColor}|${res}|${yaw}`;
   let c = cache.get(key);

@@ -104,6 +104,23 @@ export function renderModel(build: (root: THREE.Group) => void, f: Frame): HTMLC
     }
   }
   ctx.drawImage(r.domElement, 0, 0, out.width, out.height);
+  if (o > 0) {
+    // Sun-side rim light: the silhouette minus itself shifted toward the light leaves a thin upper-left edge.
+    const rim = document.createElement('canvas');
+    rim.width = out.width;
+    rim.height = out.height;
+    const rc = rim.getContext('2d')!;
+    rc.drawImage(r.domElement, 0, 0, out.width, out.height);
+    rc.globalCompositeOperation = 'source-in';
+    rc.fillStyle = 'rgba(255,244,214,0.5)';
+    rc.fillRect(0, 0, rim.width, rim.height);
+    rc.globalCompositeOperation = 'destination-out';
+    const sh = Math.max(1, o * 0.8);
+    rc.drawImage(r.domElement, sh, sh, out.width, out.height);
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.drawImage(rim, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+  }
   disposeTree(root);
   return out;
 }

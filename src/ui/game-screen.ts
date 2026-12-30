@@ -2,12 +2,15 @@ import { aiNextCommand } from '../ai/ai';
 import { previewAttack, coverStars } from '../core/combat';
 import { applyCommand, deserialize, serialize } from '../core/game';
 import { reachable, pathTo } from '../core/pathfinding';
+import { PLANT_INFO, plantAt, plantWouldTrigger } from '../core/plants';
 import {
   allegianceCap, allegianceLevel,
   ALLEGIANCE_PER_LEVEL,
   attackTargets,
   buyBlocker,
   canCaptureAt,
+  captureProgress,
+  capturesInstantly,
   canShop,
   currentPlayer,
   demolishTargets,
@@ -30,7 +33,7 @@ import {
   ultUsefulHere,
 } from '../core/queries';
 import { MAX_DRAKES, RANK_XP, unitStats } from '../core/stats';
-import type { Command, GameEvent, GameState, Point, Unit, UnitDef } from '../core/types';
+import type { Command, GameEvent, GameState, Point, Structure, Unit, UnitDef } from '../core/types';
 import { teamOf, TURRET_DAMAGE, TURRET_RANGE } from '../core/vision';
 import { ITEM_BY_ID, ITEMS, MAX_ITEMS } from '../data/items';
 import { REGION_PASSIVES, REGIONS } from '../data/regions';
@@ -90,11 +93,12 @@ export class GameScreen {
   private skipped = new Set<number>();
   private destroyed = false;
   private keyHandler = (e: KeyboardEvent) => this.onKey(e);
-  private drag: { x: number; y: number; camX: number; camY: number; moved: boolean; tilt: number; mode: 'pan' | 'tilt'; multi: boolean; touch: boolean } | null = null;
+  private drag: { x: number; y: number; camX: number; camY: number; moved: boolean; tilt: number; mode: 'pan' | 'orbit'; multi: boolean; touch: boolean; lastX: number } | null = null;
   /** Active pointers on the board (touch fingers or the mouse). */
   private pointers = new Map<number, { x: number; y: number }>();
   /** Two-finger gesture: pinch (zoom + pan) or a vertical swipe (tilt), decided once the fingers move. */
-  private gesture: { dist0: number; mx0: number; my0: number; dist: number; mx: number; my: number; mode: 'pinch' | 'tilt' | null } | null = null;
+  /** Two-finger gesture, Google Maps style: pinch zooms and pans, twist turns, a vertical two-finger drag tilts. */
+  private gesture: { dist0: number; mx0: number; my0: number; dist: number; mx: number; my: number; ang: number; twist: number; rotating: boolean; turned: boolean; mode: 'pinch' | 'tilt' | null } | null = null;
   /** Right-drag tilted the camera, so the following contextmenu is not a command. */
   private suppressContext = false;
   /** Touch: an attack target tapped once (shows the forecast); a second tap confirms. */
@@ -241,6 +245,13 @@ export class GameScreen {
     canvas.addEventListener('pointerleave', (e) => {
       if (e.pointerType === 'mouse' && !this.drag) this.renderer.hover = null;
     });
+    // Middle-drag tilts the board, so keep the browser's autoscroll out of the way.
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
+    canvas.addEventListener('auxclick', (e) => {
+      if (e.button === 1) e.preventDefault();
+    });
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       if (this.suppressContext) {
@@ -257,6 +268,11 @@ export class GameScreen {
       (e) => {
         e.preventDefault();
         const r = canvas.getBoundingClientRect();
+        if (e.shiftKey || e.altKey) {
+          this.renderer.setTilt(this.renderer.tilt + Math.sign(e.deltaY || e.deltaX) * 0.06, e.clientX - r.left, e.clientY - r.top);
+          this.saveTilt();
+          return;
+        }
         this.renderer.zoomAt(e.deltaY < 0 ? 1.1 : 1 / 1.1, e.clientX - r.left, e.clientY - r.top);
       },
       { passive: false },
@@ -398,6 +414,7 @@ export class GameScreen {
         ` · cover ${'★'.repeat(t.defense + (st ? 1 : 0)) || 'none'}`,
         h('div', { class: 'muted' }, t.description),
         brush ? h('div', { class: 'muted small' }, 'Brush: units here are hidden from enemies who are not adjacent.') : null,
+        ...this.plantInfo(tile),
         fogged ? h('div', { class: 'fog-note' }, this.renderer.tileExploredAt(tile) ? 'Fogged: you cannot see units here right now.' : 'Unexplored.') : null,
         st
           ? h(
@@ -414,10 +431,33 @@ export class GameScreen {
                     ? `+10 gold, +25 VP per turn. Once captured it fires on one enemy within ${TURRET_RANGE} tiles (line of sight) for ${TURRET_DAMAGE} damage at the start of each of its owner's turns.`
                     : 'Teleport between your Inhibitors. +15 gold, +75 VP per turn.',
               ),
+              this.captureNote(st),
             )
           : null,
       ),
     );
+  }
+
+  private captureNote(st: Structure): HTMLElement | null {
+    const c = st.capturing ? captureProgress(this.state, st) : null;
+    if (!c) return null;
+    return h('div', { class: 'fog-note' }, `Being captured by ${this.state.players[c.owner].name}: it falls at the start of their next turn unless the unit is killed or moves off.`);
+  }
+
+  private plantInfo(tile: Point): HTMLElement[] {
+    const p = this.state.plants?.find((q) => q.x === tile.x && q.y === tile.y);
+    if (!p || !this.renderer.tileExploredAt(tile)) return [];
+    const info = PLANT_INFO[p.kind];
+    const ready = !!plantAt(this.state, tile.x, tile.y);
+    return [
+      h(
+        'div',
+        { class: 'plant-info' },
+        h('b', {}, info.name),
+        ready ? '' : h('span', { class: 'muted' }, ` \u00b7 regrows in round ${p.regrow}`),
+        h('div', { class: 'muted' }, info.text),
+      ),
+    ];
   }
 
   private unitCard(unit: Unit): HTMLElement {
@@ -515,7 +555,13 @@ export class GameScreen {
     if (m.kind === 'moved') {
       const def = getDef(m.unit.defId);
       el.append(h('span', { class: 'action-title' }, def.name));
-      if (canCaptureAt(this.state, m.unit, m.dest)) el.append(button(this.key('Capture (C)'), () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', { 'data-testid': 'capture' }));
+      if (canCaptureAt(this.state, m.unit, m.dest)) {
+        const instant = capturesInstantly(m.unit);
+        el.append(button(this.key(instant ? 'Capture (C)' : 'Capture \u00b7 2 turns (C)'), () => this.commit(m.unit, m.dest, { kind: 'capture' }), 'gold', {
+          'data-testid': 'capture',
+          title: instant ? 'Champions capture at once.' : 'Regular units start capturing now; the structure is yours at the start of your next turn if this unit is still standing on it.',
+        }));
+      }
       const ult = this.ultOption(m.unit, m.dest);
       if (ult) el.append(button(`R · ${def.ult!.name}`, () => this.tryUlt(), 'ult', { 'data-testid': 'ult', title: def.ult!.text }));
       const moved = m.dest.x !== m.unit.x || m.dest.y !== m.unit.y;
@@ -554,6 +600,18 @@ export class GameScreen {
         this.renderer.speed = this.renderer.speed >= 4 ? this.settings.animSpeed : 4;
         this.updateActions();
       }));
+    }
+    if (this.compact) {
+      // Phones: fold the title and hints into one short caption line so the bar stays thin.
+      const texts = [...el.querySelectorAll<HTMLElement>('.action-title, .hint')];
+      if (texts.length) {
+        const cap = h('div', { class: `action-caption${texts.some((t) => t.classList.contains('warn')) ? ' warn' : ''}` });
+        texts.forEach((t, i) => {
+          if (i) cap.append(i === 1 && texts[0].classList.contains('action-title') ? ' \u00b7 ' : ' \u2014 ');
+          cap.append(t);
+        });
+        el.prepend(cap);
+      }
     }
     el.classList.toggle('visible', el.childElementCount > 0);
   }
@@ -667,7 +725,9 @@ export class GameScreen {
     const node = reachable(this.state, unit).get(idx(this.state, dest.x, dest.y));
     if (!node || node.teleport) return '';
     const left = unitStats(this.state, unit).move - node.cost;
-    return left > 0 ? `${left} MP left` : 'No MP left';
+    const mp = left > 0 ? `${left} MP left` : 'No MP left';
+    const plant = plantWouldTrigger(this.state, unit, dest);
+    return plant ? `${mp} \u00b7 ${PLANT_INFO[plant.kind].name}` : mp;
   }
 
   /** Civ-style right-click: move to / attack / mend the clicked tile directly. */
@@ -825,7 +885,7 @@ export class GameScreen {
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const mx = (a.x + b.x) / 2;
       const my = (a.y + b.y) / 2;
-      this.gesture = { dist0: dist, mx0: mx, my0: my, dist, mx, my, mode: null };
+      this.gesture = { dist0: dist, mx0: mx, my0: my, dist, mx, my, ang: Math.atan2(b.y - a.y, b.x - a.x), twist: 0, rotating: false, turned: false, mode: null };
       if (this.drag) {
         this.drag.multi = true;
         this.drag.moved = true;
@@ -834,8 +894,10 @@ export class GameScreen {
       return;
     }
     if (this.pointers.size > 2) return;
-    const tilt = e.pointerType === 'mouse' && (e.button === 2 || (e.button === 0 && e.shiftKey));
-    this.drag = { x: e.clientX, y: e.clientY, camX: r.camX, camY: r.camY, moved: false, tilt: r.tilt, mode: tilt ? 'tilt' : 'pan', multi: false, touch: e.pointerType !== 'mouse' };
+    if (e.pointerType === 'mouse' && e.button === 1) e.preventDefault();
+    // Middle or right drag (or Shift + left drag) orbits: sideways turns the board, up/down tilts it.
+    const orbit = e.pointerType === 'mouse' && (e.button === 1 || e.button === 2 || (e.button === 0 && e.shiftKey));
+    this.drag = { x: e.clientX, y: e.clientY, camX: r.camX, camY: r.camY, moved: false, tilt: r.tilt, mode: orbit ? 'orbit' : 'pan', multi: false, touch: e.pointerType !== 'mouse', lastX: e.clientX };
   }
 
   private onPointerMove(e: PointerEvent): void {
@@ -853,9 +915,11 @@ export class GameScreen {
       if (d.moved) {
         const r = this.renderer;
         r.stopGlide();
-        if (d.mode === 'tilt') {
+        if (d.mode === 'orbit') {
           const rect = r.canvas.getBoundingClientRect();
           r.setTilt(d.tilt + dy * 0.004, d.x - rect.left, d.y - rect.top);
+          if (r.twistBy((e.clientX - d.lastX) * 0.006)) this.saveRotation();
+          d.lastX = e.clientX;
           this.updateCompass();
         } else {
           r.camX = d.camX - dx;
@@ -873,12 +937,20 @@ export class GameScreen {
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     const mx = (a.x + b.x) / 2;
     const my = (a.y + b.y) / 2;
+    const ang = Math.atan2(b.y - a.y, b.x - a.x);
+    let dAng = ang - g.ang;
+    if (dAng > Math.PI) dAng -= Math.PI * 2;
+    if (dAng < -Math.PI) dAng += Math.PI * 2;
+    g.ang = ang;
+    g.twist += dAng;
     if (!g.mode) {
       const dd = Math.abs(dist - g.dist0);
       const ddx = mx - g.mx0;
       const ddy = my - g.my0;
-      if (dd > 16) g.mode = 'pinch';
-      else if (Math.abs(ddy) > 14 && Math.abs(ddy) > Math.abs(ddx) * 1.5) g.mode = 'tilt';
+      // Fingers side by side moving up or down together = tilt.
+      const sideBySide = Math.abs(a.x - b.x) > Math.abs(a.y - b.y) * 0.8;
+      if (Math.abs(g.twist) > 0.2 || dd > 16) g.mode = 'pinch';
+      else if (sideBySide && Math.abs(ddy) > 12 && Math.abs(ddy) > Math.abs(ddx) * 1.5) g.mode = 'tilt';
       else if (Math.hypot(ddx, ddy) > 14) g.mode = 'pinch';
       else return;
     }
@@ -887,6 +959,15 @@ export class GameScreen {
     if (g.mode === 'pinch') {
       if (g.dist > 0) r.zoomAt(dist / g.dist, mx - rect.left, my - rect.top);
       r.pan(g.mx - mx, g.my - my);
+      // Rotation kicks in after a deliberate twist so plain pinches don't wobble the board.
+      if (!g.rotating && Math.abs(g.twist) > 0.2) {
+        g.rotating = true;
+        dAng = g.twist;
+      }
+      if (g.rotating) {
+        g.turned = true;
+        if (r.twistBy(dAng)) this.saveRotation();
+      }
     } else {
       r.setTilt(r.tilt + (my - g.my) * 0.0035, g.mx0 - rect.left, g.my0 - rect.top);
       this.updateCompass();
@@ -900,12 +981,14 @@ export class GameScreen {
     this.pointers.delete(e.pointerId);
     if (this.pointers.size >= 2) return;
     const tilted = this.gesture?.mode === 'tilt';
+    if (this.gesture?.turned) this.renderer.settleTwist();
     this.gesture = null;
     if (this.pointers.size) return;
     const d = this.drag;
     this.drag = null;
     if (!d) return;
-    if ((d.mode === 'tilt' && d.moved) || tilted) {
+    if ((d.mode === 'orbit' && d.moved) || tilted) {
+      if (d.mode === 'orbit') this.renderer.settleTwist();
       this.saveTilt();
       if (e.pointerType === 'mouse' && e.button === 2) this.suppressContext = true;
     }
@@ -1216,6 +1299,9 @@ export class GameScreen {
       case 'demolish':
         audio.play('demolish');
         break;
+      case 'plant':
+        audio.play(e.kind === 'honeyfruit' ? 'heal' : e.kind === 'blastcone' ? 'explode' : 'magic');
+        break;
       case 'turn':
         audio.play('turn');
         break;
@@ -1249,7 +1335,7 @@ export class GameScreen {
       h('div', { class: 'ult-text' }, h('div', { class: 'ult-champ' }, `${def.name} \u00b7 ${def.title ?? ''}`), h('div', { class: 'ult-name' }, ultName)),
     );
     this.splashEl.append(card);
-    setTimeout(() => card.remove(), 1900 / Math.max(1, this.renderer.speed));
+    setTimeout(() => card.remove(), 1150 / Math.max(1, this.renderer.speed));
   }
 
   // ------------------------------------------------------------------ minimap
@@ -1351,6 +1437,9 @@ export class GameScreen {
         const what = e.kind === 'village' ? 'TURRET' : 'INHIBITOR';
         const tone = me === null ? 'neutral' : e.prev === me ? 'bad' : 'good';
         this.queueBanner(`${what} DEMOLISHED`, `The Rift Herald smashed ${name(e.prev)}'s ${what.toLowerCase()}`, tone);
+      } else if (e.type === 'captureStart' && me !== null && e.owner !== me && s.structures.some((st) => st.x === e.x && st.y === e.y && st.owner === me)) {
+        const what = e.kind === 'village' ? 'turret' : e.kind === 'hexgate' ? 'inhibitor' : 'Nexus';
+        this.queueBanner('UNDER SIEGE', `${name(e.owner)} is capturing your ${what}: kill or dislodge them before their next turn`, 'bad');
       } else if (e.type === 'capture' && e.prev !== null && e.prev !== e.owner) {
         const what = e.kind === 'village' ? 'TURRET' : e.kind === 'hexgate' ? 'INHIBITOR' : 'NEXUS';
         const tone = me === null ? 'neutral' : e.owner === me ? 'good' : e.prev === me ? 'bad' : 'neutral';
@@ -1596,7 +1685,7 @@ export class GameScreen {
     let close = () => {};
     const groups = new Map<string, typeof opts>();
     for (const o of opts) {
-      const key = o.def.tier === 0 ? 'Respawn your champion' : REGIONS[o.def.region].name;
+      const key = o.def.id === p.champion ? 'Respawn your champion' : o.def.tier === 0 ? 'Second champion \u00b7 unlocked by a finished ladder' : REGIONS[o.def.region].name;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(o);
     }
@@ -1644,7 +1733,7 @@ export class GameScreen {
             },
             h('img', { src: unitIcon(d, p.color, 44), width: 44, height: 44, alt: '' }),
             h('span', { class: 'sc-name' }, d.name),
-            h('span', { class: 'sc-meta' }, o.locked ? `🔒 tier ${d.tier}` : `🪙 ${d.cost}`, raises ? ' ▲' : ''),
+            h('span', { class: 'sc-meta' }, o.locked ? (d.tier === 0 ? '🔒 ladder' : `🔒 tier ${d.tier}`) : `🪙 ${d.cost}`, raises ? ' ▲' : ''),
             h('span', { class: 'sc-stats' }, `⚔${d.attack} ⛨${d.defense} ➶${d.move}${d.maxRange > 1 ? ` ◎${d.minRange}-${d.maxRange}` : ''}`),
           ),
         );
@@ -1961,6 +2050,10 @@ export class GameScreen {
   /** Turns the board view a quarter turn and remembers the angle. */
   private rotateView(steps: number): void {
     this.renderer.rotate(steps);
+    this.saveRotation();
+  }
+
+  private saveRotation(): void {
     this.settings.rotation = this.renderer.rotation;
     storage.saveSettings(this.settings);
     this.updateCompass();

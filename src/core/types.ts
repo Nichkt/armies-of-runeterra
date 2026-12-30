@@ -153,6 +153,8 @@ export interface Structure {
   y: number;
   kind: StructureKind;
   owner: number | null;
+  /** A regular unit halfway through capturing (champions capture instantly). */
+  capturing?: { unitId: number; owner: number };
 }
 
 export interface Unit {
@@ -208,6 +210,26 @@ export interface Player {
   muteGoldWarning?: boolean;
 }
 
+export type PlantKind = 'honeyfruit' | 'blastcone' | 'scryer';
+
+/** A Runeterran plant any unit can use by ending its move on it. */
+export interface Plant {
+  x: number;
+  y: number;
+  kind: PlantKind;
+  /** Set while the plant is used up: the round it grows back. */
+  regrow?: number;
+}
+
+/** Temporary sight from a Scryer's Bloom. */
+export interface Ward {
+  x: number;
+  y: number;
+  team: number;
+  /** Last round the sight lasts. */
+  until: number;
+}
+
 export interface JungleCamp {
   x: number;
   y: number;
@@ -252,6 +274,9 @@ export interface GameState {
   fog?: boolean;
   /** Neutral jungle camps (owned by the Jungle player). */
   camps?: JungleCamp[];
+  /** Plants scattered over the map. */
+  plants?: Plant[];
+  wards?: Ward[];
 }
 
 export interface Point {
@@ -283,10 +308,14 @@ export type GameEvent =
   | { type: 'death'; unitId: number; x: number; y: number; defId: string; owner: number; by: number | null; byUnit: number | null; firstBlood?: boolean }
   | { type: 'undying'; unitId: number; x: number; y: number }
   | { type: 'capture'; x: number; y: number; owner: number; prev: number | null; kind: StructureKind }
+  | { type: 'captureStart'; x: number; y: number; owner: number; unitId: number; kind: StructureKind }
   | { type: 'ult'; unitId: number; name: string; x: number; y: number; area: Point[]; target?: Point }
   /** A status from an ultimate: stunned, shielded, a stun skipping a turn, or a shield soaking a hit. */
   | { type: 'status'; unitId: number; x: number; y: number; status: 'stun' | 'shield' | 'skip' | 'block'; amount?: number }
   | { type: 'summon'; unitId: number }
+  /** A unit used a plant; its effect follows as heal/damage/status events. */
+  | { type: 'plant'; kind: PlantKind; x: number; y: number; unitId: number }
+  | { type: 'plantGrow'; kind: PlantKind; x: number; y: number }
   /** An owned Turret fires at an enemy at the start of its owner's turn. */
   | { type: 'turret'; x: number; y: number; owner: number; targetId: number; to: Point }
   | { type: 'rankUp'; unitId: number; rank: number; x: number; y: number }

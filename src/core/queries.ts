@@ -1,5 +1,6 @@
 import { REGION_UNITS, getDef } from '../data/units';
 import { REGIONS } from '../data/regions';
+import { championsFor } from '../data/champions';
 import { moveCost } from '../data/terrain';
 import { hasAbility, unitStats } from './stats';
 import { canSee, hasLineOfSight, visibleTiles, visionRadius } from './vision';
@@ -71,8 +72,26 @@ export function maxAllegiance(player: Player): number {
   return player.regions.reduce((m, r) => Math.max(m, allegianceLevel(player, r)), 0);
 }
 
+/** Whether the summoner's own (main) champion is on the field. */
 export function hasChampion(state: GameState, player: number): boolean {
-  return state.units.some((u) => u.owner === player && getDef(u.defId).archetype === 'commander');
+  const p = state.players[player];
+  return state.units.some((u) => u.owner === player && u.defId === p.champion);
+}
+
+/** A second champion, once a region's ladder is complete: its other champions join the summon list (one on the field at a time). */
+function secondChampionOptions(state: GameState, playerId: number): { def: UnitDef; locked: string | null }[] {
+  const p = state.players[playerId];
+  if (!p.champion) return [];
+  const fielded = state.units.some((u) => u.owner === playerId && u.defId !== p.champion && getDef(u.defId).archetype === 'commander');
+  const cap = allegianceCap(p);
+  return p.regions.flatMap((r) =>
+    championsFor([r])
+      .filter((d) => d.id !== p.champion)
+      .map((def) => ({
+        def,
+        locked: allegianceLevel(p, r) < cap ? `Second champion: complete the ${REGIONS[r].name} ladder (allegiance ${cap})` : fielded ? 'Only one second champion at a time' : null,
+      })),
+  );
 }
 
 /** Units a player may summon, with a reason when locked. A fallen champion can be summoned again. */
@@ -80,6 +99,7 @@ export function summonOptions(state: GameState, playerId: number): { def: UnitDe
   const p = state.players[playerId];
   const out: { def: UnitDef; locked: string | null }[] = [];
   if (!hasChampion(state, playerId) && p.champion) out.push({ def: getDef(p.champion), locked: null });
+  out.push(...secondChampionOptions(state, playerId));
   for (const r of p.regions) {
     const lvl = allegianceLevel(p, r);
     for (const d of REGION_UNITS[r]) {
@@ -185,10 +205,26 @@ export function buyBlocker(state: GameState, playerId: number, itemId: string): 
   return null;
 }
 
+/** Champions capture in one action; a regular unit's capture completes at the start of its owner's next turn if it is still standing there. */
+export function capturesInstantly(unit: Unit): boolean {
+  return getDef(unit.defId).archetype === 'commander';
+}
+
+/** The capture under way on a structure, if its unit is still standing on it. */
+export function captureProgress(state: GameState, s: Structure): { unitId: number; owner: number } | null {
+  const c = s.capturing;
+  if (!c) return null;
+  const u = state.units.find((x) => x.id === c.unitId);
+  return u && u.owner === c.owner && u.x === s.x && u.y === s.y ? c : null;
+}
+
 export function canCaptureAt(state: GameState, unit: Unit, at: Point): boolean {
-  if (!getDef(unit.defId).abilities.includes('capture')) return false;
+  const def = getDef(unit.defId);
+  // Champions capture outright; any regular army unit can capture over two turns (jungle monsters cannot).
+  if (!def.abilities.includes('capture') && (def.region === 'neutral' || state.players[unit.owner]?.kind === 'jungle')) return false;
   const s = structureAt(state, at.x, at.y);
   if (!s) return false;
+  if (captureProgress(state, s)?.unitId === unit.id) return false;
   return s.owner === null || isEnemy(state, unit.owner, s.owner);
 }
 

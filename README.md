@@ -26,9 +26,11 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 ## Rules in brief
 
 - **Turn:** collect mana from your structures (halved if an enemy unit stands on one), then move and act with each unit, summon units at your Nexuses, and end your turn.
-- **Champions:** in champ select, each player picks one of the two champions from their regions (22 in all). Each champion has a signature kit and an **ultimate** (R) with a cooldown. Ultimates hit hard and look it: a charge-up, a full-screen splash, shockwaves and screen shake. Many have extra effects: **stun** (the target loses its next turn and can't counter-attack), **shield** (absorbs damage until your next turn), **drain** (heal for the damage dealt), **reset** (a kill refunds the cooldown), poison, line beams (Lux, Azir) and multi-target volleys (Ahri).
+- **Champions:** in champ select, each player picks one of the two champions from their regions (22 in all). Each champion has a signature kit and an **ultimate** (R) with a cooldown. Ultimates hit hard and look it: a charge-up, a full-screen splash, shockwaves and screen shake. Many have extra effects: **stun** (the target loses its next turn and can't counter-attack), **shield** (absorbs damage until your next turn), **drain** (heal for the damage dealt), **reset** (a kill refunds the cooldown), poison, line beams (Lux, Azir) and multi-target volleys (Ahri). Every champion has its own cinematic ultimate: the screen darkens and letterboxes, then e.g. Garen's sword falls from the sky, Jinx's rocket arcs across the map and Thresh's box springs shut.
 - **Start:** every player begins with their champion and owns the closest Nexus within 6 tiles, so they can summon from turn one.
-- **Capturing:** only your champion can capture structures. If your champion falls, you can summon them again.
+- **Capturing:** champions capture structures instantly. Regular units can capture too, but it takes two turns: the structure falls at the start of your next turn if the unit is still standing on it (a pennant and half ring mark it). If your champion falls, you can summon them again.
+- **Second champion:** once a region's mastery ladder is complete (level 11 for a single region, 10 with two), that region's other champion can be summoned as a second champion, one at a time. Items stay on your main champion.
+- **Plants:** Honeyfruit (heal), Blast Cones (damage adjacent enemies) and Scryer's Blooms (shield and vision) are used by any unit that ends its move on them, and they regrow after 4 rounds. They can be switched off in setup.
 - **Allegiance:** each region starts at level 2. Summoning a unit of your current top tier raises that region's level and unlocks stronger units. Rival regions (for example Demacia and Noxus, or Piltover and Zaun) lose some allegiance when you favour the other. A **single-region** army can reach level 11 and summon its final unit; a two-region army caps at 10.
 - **Combat:** damage depends on attack against defense, the attacker's remaining HP, and terrain cover. Defenders strike back if they're in range. Abilities include Flying, Ranged, Magic, Stealth, Undying, Spell Shield, Splash, Lifesteal, Mend, Charge and First Strike.
 - **Turrets fire:** every Turret you own fires once at the start of your turn. It hits the nearest enemy within 2 tiles that it has line of sight to, for 3 damage. Units hidden in brush or by stealth are hit only when adjacent.
@@ -53,14 +55,15 @@ npm run test:e2e   # Playwright smoke tests (builds and previews on port 4174)
 | Enter | Ready units: highlight units that haven't acted |
 | F | Fortify the selected unit (fits the map if none is selected) |
 | W | Wait after moving (otherwise pans up) |
-| C | Capture after moving your champion onto a structure |
+| C | Capture after moving onto a structure (instant for champions, 2 turns for other units) |
 | R | Cast your champion's ultimate |
 | S | Summon menu |
 | E | End turn (warns if units are idle or your gold could still summon something) |
 | [ / Q, ] | Rotate the board 90° left or right |
 | Arrows / A / D, mouse drag | Pan |
 | + / −, mouse wheel | Zoom |
-| Page Up / Page Down, right-drag or Shift+drag | Tilt the camera between a low, side-on view (about 17°) and a high, top-down one (about 59°) |
+| Middle-drag, right-drag or Shift+drag | Turn the map (left/right) and tilt it (up/down), like Google Maps |
+| Page Up / Page Down, Shift+wheel | Tilt the camera between a low, side-on view (about 17°) and a high, top-down one (about 59°) |
 | Home | Fit the map to the screen |
 | B | Item shop |
 | X | Demolish (Rift Herald) |
@@ -77,6 +80,7 @@ On narrow or short screens the game switches to a compact layout. The board fill
 - **Attacks and ultimates take two taps:** the first shows the damage forecast and the second confirms.
 - **Drag one finger** to pan.
 - **Pinch** to zoom.
+- **Twist two fingers** to turn the map.
 - **Swipe two fingers up or down** to tilt the camera.
 
 ## Project layout

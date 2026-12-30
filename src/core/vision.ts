@@ -61,6 +61,7 @@ export function visibleTiles(state: GameState, team: number): Uint8Array {
   };
   for (const u of state.units) if (teamOf(state, u.owner) === team) mark(u, visionRadius(state, u));
   for (const s of state.structures) if (s.owner !== null && teamOf(state, s.owner) === team) mark(s, STRUCTURE_SIGHT[s.kind]);
+  for (const w of state.wards ?? []) if (w.team === team && w.until >= state.round) mark(w, 4);
   return vis;
 }
 

@@ -27,6 +27,7 @@ import { ITEMS } from '../data/items';
 import { unitStats } from '../core/stats';
 import { canSee, hasLineOfSight, TURRET_DAMAGE, TURRET_RANGE, visibleTiles } from '../core/vision';
 import { BARON, DRAKE, HERALD } from '../core/jungle';
+import { HONEY_HEAL, plantWouldTrigger } from '../core/plants';
 
 const STRUCTURE_VALUE = { nexus: 140, hexgate: 100, village: 70 } as const;
 
@@ -126,6 +127,15 @@ class FieldCache {
 
 const EPIC_BONUS: Record<string, number> = { [BARON]: 220, [DRAKE]: 140, [HERALD]: 90 };
 
+/** How much using the plant at `dest` (if any) is worth to this unit. */
+function plantValue(state: GameState, unit: Unit, dest: Point): number {
+  const p = plantWouldTrigger(state, unit, dest);
+  if (!p) return 0;
+  if (p.kind === 'honeyfruit') return Math.min(HONEY_HEAL, MAX_HP - unit.hp) * 6;
+  if (p.kind === 'blastcone') return state.units.filter((u) => dist(u, dest) === 1 && isEnemy(state, unit.owner, u.owner)).length * 14;
+  return 8;
+}
+
 function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: FieldCache, threat: Float64Array, enemies: Unit[], vis: Uint8Array): Plan | null {
   const def = getDef(unit.defId);
   const cfg = LEVEL[level];
@@ -169,7 +179,7 @@ function planForUnit(state: GameState, unit: Unit, level: AiLevel, fields: Field
     // Prefer cover where enemies can reach; on easy, ignore it.
     const cover = threat[k] > 0 && level !== 'easy' ? coverStars(state, unit, dest) * 4 : 0;
     const healHere = retreating && s && s.owner === me ? 30 : 0;
-    const base = positional - risk + holdBonus + cover + healHere;
+    const base = positional - risk + holdBonus + cover + healHere + (level === 'easy' ? 0 : plantValue(state, unit, dest));
 
     consider(base, dest, { kind: 'wait' });
 
@@ -238,6 +248,13 @@ function planSummon(state: GameState, playerId: number, level: AiLevel, fields: 
     if (p.mana < champ.cost) return null;
     const at = pickTile(champ);
     return at ? { type: 'summon', at, defId: champ.id } : null;
+  }
+
+  // A finished ladder unlocks a second champion: field one whenever none is out.
+  const second = options.find((o) => o.def.archetype === 'commander' && !o.locked && o.def.cost <= p.mana);
+  if (second && level !== 'easy') {
+    const at = pickTile(second.def);
+    if (at) return { type: 'summon', at, defId: second.def.id };
   }
 
   const affordable = options.filter((o) => o.def.cost <= p.mana && o.def.archetype !== 'commander');

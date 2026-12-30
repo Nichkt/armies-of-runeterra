@@ -1,4 +1,4 @@
-/** Champions: each summoner fields one, chosen from their regions. Only champions can capture structures. */
+/** Champions: each summoner fields one, chosen from their regions; a finished ladder unlocks a second. Champions capture structures instantly. */
 import type { Ability, PlayableRegionId, RegionId, Ultimate, UltKind, UnitDef } from '../core/types';
 import { makeUnit, type Opts } from './unit-factory';
 

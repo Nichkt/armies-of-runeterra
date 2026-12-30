@@ -1484,7 +1484,7 @@ select:disabled {
   background: linear-gradient(100deg, transparent 0%, color-mix(in srgb, var(--r) 55%, #000) 18%, color-mix(in srgb, var(--c) 35%, #000) 70%, transparent 100%);
   border-top: 2px solid var(--r);
   border-bottom: 2px solid var(--r);
-  animation: ult-sweep 1.9s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
+  animation: ult-sweep 1.15s cubic-bezier(0.2, 0.9, 0.3, 1) forwards;
   transform: skewY(-4deg);
   box-shadow: 0 0 60px color-mix(in srgb, var(--r) 50%, transparent);
 }
@@ -1494,7 +1494,7 @@ select:disabled {
   position: absolute;
   inset: 0;
   background: radial-gradient(ellipse at 50% 40%, rgba(255, 255, 255, 0.35), transparent 60%), rgba(0, 0, 0, 0.35);
-  animation: ult-dim 1.9s ease-out forwards;
+  animation: ult-dim 1.15s ease-out forwards;
 }
 
 @keyframes ult-dim {
@@ -1521,7 +1521,7 @@ select:disabled {
   margin: -210px 0 0 -60px;
   background: repeating-conic-gradient(from 0deg, color-mix(in srgb, var(--r) 45%, transparent) 0deg 6deg, transparent 6deg 18deg);
   mask: radial-gradient(circle, #000 15%, transparent 68%);
-  animation: ult-spin 1.9s linear forwards;
+  animation: ult-spin 1.15s linear forwards;
   pointer-events: none;
 }
 
@@ -1932,4 +1932,143 @@ select:disabled {
   font-size: 0.85em;
   padding: 6px 12px;
   background: rgba(1, 10, 19, 0.6);
+}
+/* ---------- phone: one screen, board first ---------- */
+.game.compact .actionbar {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px;
+  bottom: 4px;
+  left: 4px;
+  right: 4px;
+  background: rgba(1, 10, 19, 0.82);
+}
+.game.compact .action-caption {
+  flex: 1 1 100%;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+  text-align: center;
+}
+.game.compact .action-caption.warn .hint { color: #ff9a7a; }
+.game.compact .action-caption .action-title { font-size: 12.5px; }
+.game.compact .action-caption .hint { font-size: inherit; }
+.game.compact .actionbar .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 36px;
+  padding: 4px 6px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.game.compact .view-controls {
+  top: 4px;
+  right: 4px;
+  gap: 2px;
+  padding: 2px;
+  background: rgba(1, 10, 19, 0.45);
+  border-color: rgba(120, 90, 40, 0.45);
+}
+.game.compact .view-controls button {
+  min-width: 32px;
+  min-height: 30px;
+  padding: 0 4px;
+  font-size: 14px;
+  opacity: 0.85;
+}
+.game.compact .top-buttons .btn {
+  min-height: 40px;
+  font-size: 10.5px;
+}
+.game.compact .top-buttons .turn-btn {
+  font-size: 11px;
+}
+.game.compact .game-main {
+  padding-bottom: calc(50px + env(safe-area-inset-bottom));
+}
+.game.compact.sheet-open .side {
+  bottom: calc(50px + env(safe-area-inset-bottom));
+}
+.game.compact .topbar {
+  padding-top: max(2px, env(safe-area-inset-top));
+  padding-bottom: 2px;
+  min-height: 0;
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  .game.compact .actionbar {
+    flex-wrap: nowrap;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    max-width: calc(100% - 60px);
+  }
+  .game.compact .action-caption {
+    flex: 1 1 auto;
+    max-width: 34vw;
+    text-align: left;
+  }
+  .game.compact .actionbar .btn {
+    flex: 0 1 auto;
+    min-height: 32px;
+  }
+  .game.compact .top-buttons .btn {
+    min-height: 32px;
+    white-space: nowrap;
+  }
+  .game.compact .game-main {
+    padding-bottom: calc(42px + env(safe-area-inset-bottom));
+  }
+  .game.compact.sheet-open .side {
+    bottom: calc(42px + env(safe-area-inset-bottom));
+  }
+  .game.compact .view-controls {
+    flex-direction: row;
+  }
+  .game.compact .view-controls button {
+    min-height: 28px;
+  }
+}
+
+/* phone: setup and champ select fit the screen */
+@media (max-width: 760px), (max-height: 520px) {
+  .setup-screen {
+    padding: 8px 10px 0;
+  }
+  .setup-screen h1 { font-size: 1.6em; margin: 0; }
+  .setup-screen h2 { font-size: 1.05em; margin: 8px 0 4px; }
+  .setup-screen .setup-help { display: none; }
+  .setup-screen .map-grid {
+    display: flex;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    gap: 6px;
+    padding-bottom: 4px;
+  }
+  .setup-screen .map-card {
+    flex: 0 0 132px;
+    scroll-snap-align: start;
+    padding: 4px;
+  }
+  .setup-screen .map-card .map-preview { height: 60px; }
+  .setup-screen .map-card .muted { font-size: 0.68em; -webkit-line-clamp: 1; }
+  .setup-screen .map-card b, .setup-screen .map-card strong { font-size: 0.85em; }
+  .setup-screen .seat { padding: 5px 6px; gap: 4px; }
+  .setup-screen .row.end { margin-top: 6px; padding: 6px 0 max(6px, env(safe-area-inset-bottom)); }
+  .setup-screen .row.end .btn { min-height: 44px; padding: 6px; }
+  .champ-select { width: auto; }
+  .champ-select h2 { font-size: 1.05em; margin: 0 0 6px; }
+  .champ-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 6px; margin-bottom: 6px; }
+  .champ-tile img { width: 52px; height: 52px; }
+  .champ-tile b { font-size: 0.85em; }
+  .champ-detail { min-height: 0; font-size: 0.86em; padding-top: 4px; }
+  .champ-detail .lore { display: none; }
+  .champ-select .row.end { flex-wrap: nowrap; margin-top: 6px; }
+  .champ-select .row.end .btn { flex: 1 1 0; min-width: 0; padding: 8px; }
+  .modal { padding: 10px 12px; max-height: 94dvh; max-width: 96vw; box-sizing: border-box; }
 }

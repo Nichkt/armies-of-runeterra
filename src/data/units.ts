@@ -205,7 +205,7 @@ export const ABILITY_INFO: Record<Ability, { name: string; text: string }> = {
   undying: { name: 'Undying', text: 'The first time it would die, it survives with 1 HP instead.' },
   spellShield: { name: 'Spell Shield', text: 'Takes half damage from Magic attacks.' },
   splash: { name: 'Splash', text: 'Its attacks also deal half damage to enemies adjacent to the target.' },
-  capture: { name: 'Capture', text: 'Champions only. Claims a Nexus, Turret or Inhibitor by ending its move there.' },
+  capture: { name: 'Capture', text: 'Champions claim a Nexus, Turret or Inhibitor at once by ending their move there. Regular units can capture too, but it takes two turns: the structure falls at the start of your next turn if the unit is still standing on it.' },
   heal: { name: 'Mend', text: 'Can heal an adjacent ally for 3 HP instead of attacking.' },
   lifesteal: { name: 'Lifesteal', text: 'Heals for a third of the damage it deals.' },
   magic: { name: 'Magic', text: 'Ignores terrain cover.' },

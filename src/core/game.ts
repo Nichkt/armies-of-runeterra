@@ -5,6 +5,7 @@ import { CHAMPIONS, defaultChampion } from '../data/champions';
 import { getDef, UNIT_BY_ID } from '../data/units';
 import { resolveAttack, resolveUlt, turretVolley } from './combat';
 import { JUNGLE_COLOR, jungleRound, planCamps, spawnCampUnit } from './jungle';
+import { planPlants, plantRound, usePlant } from './plants';
 import { unitStats } from './stats';
 import { TURRET_DAMAGE, TURRET_RANGE, updateExplored } from './vision';
 import { pathTo } from './pathfinding';
@@ -14,6 +15,8 @@ import {
   attackTargets,
   buyBlocker,
   canCaptureAt,
+  captureProgress,
+  capturesInstantly,
   demolishTargets,
   canStand,
   currentPlayer,
@@ -25,6 +28,7 @@ import {
   ultUsefulHere,
   ultSelfCast,
   incomeFor,
+  isEnemy,
   log,
   MAX_HP,
   structureAt,
@@ -35,7 +39,7 @@ import {
   unitById,
 } from './queries';
 import { randomSeed } from './rng';
-import type { AiLevel, Command, CommandResult, GameEvent, GameState, MapTheme, Objective, PlayableRegionId, Point, StructureKind, Unit } from './types';
+import type { AiLevel, Command, CommandResult, GameEvent, GameState, MapTheme, Objective, PlayableRegionId, Point, Structure, StructureKind, Unit } from './types';
 
 export const STARTING_MANA = 40;
 export const HEAL_ON_STRUCTURE = 2;
@@ -81,6 +85,8 @@ export interface GameSetup {
   fog?: boolean;
   /** Neutral jungle camps (Baron, Drake, Herald and small camps). */
   jungle?: boolean;
+  /** Honeyfruit, Blast Cones and Scryer's Blooms (default on). */
+  plants?: boolean;
   /** Play on this map instead of looking up mapId (random maps). */
   map?: MapDef;
 }
@@ -194,6 +200,7 @@ export function createGame(setup: GameSetup): GameState {
     state.camps = planCamps(state, starts);
     for (const c of state.camps) spawnCampUnit(state, c);
   }
+  if (setup.plants !== false) state.plants = planPlants(state, setup.players.map((_, i) => parsed.starts[map.startOrder[i]]).filter(Boolean));
   log(state, `The battle for ${map.name} begins!`);
   updateExplored(state);
   beginTurn(state);
@@ -227,9 +234,27 @@ function nearestFree(state: GameState, from: Point, defId: string): Point | null
 }
 
 /** Income, VP, healing and hazards for the current player. */
+function completeCapture(state: GameState, s: Structure, owner: number, events: GameEvent[]): void {
+  const prev = s.owner;
+  s.owner = owner;
+  delete s.capturing;
+  events.push({ type: 'capture', x: s.x, y: s.y, owner, prev, kind: s.kind });
+  log(state, `${state.players[owner].name} claims a ${s.kind}${prev !== null ? ` from ${state.players[prev].name}` : ''}.`);
+}
+
 export function beginTurn(state: GameState): GameEvent[] {
   const events: GameEvent[] = [];
   const p = currentPlayer(state);
+  // Regular units that held a structure since last turn finish capturing it.
+  for (const s of state.structures) {
+    if (!s.capturing) continue;
+    const c = captureProgress(state, s);
+    if (!c) delete s.capturing;
+    else if (c.owner === p.id) {
+      if (s.owner === null || isEnemy(state, p.id, s.owner)) completeCapture(state, s, p.id, events);
+      else delete s.capturing;
+    }
+  }
   const inc = incomeFor(state, p.id);
   p.mana += inc.mana;
   p.vp += inc.vp;
@@ -350,6 +375,7 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
 
   const events: GameEvent[] = [];
   if (hasMoved) {
+    for (const st of state.structures) if (st.capturing?.unitId === unit.id) delete st.capturing;
     unit.x = cmd.dest.x;
     unit.y = cmd.dest.y;
     events.push({ type: 'move', unitId: unit.id, path: route.path });
@@ -360,10 +386,13 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
     events.push(...resolveAttack(state, unit, unitById(state, action.target)!, moved));
   } else if (action.kind === 'capture') {
     const s = structureAt(state, unit.x, unit.y)!;
-    const prev = s.owner;
-    s.owner = unit.owner;
-    events.push({ type: 'capture', x: s.x, y: s.y, owner: unit.owner, prev, kind: s.kind });
-    log(state, `${state.players[unit.owner].name} claims a ${s.kind}${prev !== null ? ` from ${state.players[prev].name}` : ''}.`);
+    if (capturesInstantly(unit)) {
+      completeCapture(state, s, unit.owner, events);
+    } else {
+      s.capturing = { unitId: unit.id, owner: unit.owner };
+      events.push({ type: 'captureStart', x: s.x, y: s.y, owner: unit.owner, unitId: unit.id, kind: s.kind });
+      log(state, `${def.name} begins capturing a ${s.kind}; it falls next turn if they hold.`);
+    }
   } else if (action.kind === 'heal') {
     const t = unitById(state, action.target)!;
     events.push({ type: 'attack', unitId: unit.id, targetId: t.id, from: { x: unit.x, y: unit.y }, to: { x: t.x, y: t.y }, mend: true });
@@ -383,6 +412,7 @@ function unitCommand(state: GameState, cmd: Extract<Command, { type: 'unit' }>):
     const target = action.target === undefined ? undefined : unitById(state, action.target);
     events.push(...resolveUlt(state, unit, target, ultArea(state, unit, unit, target)));
   }
+  if (state.units.includes(unit)) usePlant(state, unit, events);
   checkVictory(state, events);
   return { ok: true, events };
 }
@@ -434,6 +464,7 @@ export function endTurn(state: GameState): GameEvent[] {
       return events;
     }
     jungleRound(state, events);
+    plantRound(state, events);
   }
   state.current = next;
   events.push(...beginTurn(state));

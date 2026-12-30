@@ -846,6 +846,34 @@ export function buildBoard(state: GameState, rot = 0, tilt?: number): BoardLayer
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(ground, 0, 0);
+  // Broad sunlight pass: warm light pooled toward the screen's upper-left, cool shade toward the front.
+  {
+    const gw = (state.width + 2 * b) * G;
+    const gh = (state.height + 2 * b) * G;
+    const inv = ctx.getTransform().inverse();
+    const sun = inv.transformPoint(new DOMPoint(board.pixelW * 0.25, board.pixelH * 0.15));
+    const shadeP = inv.transformPoint(new DOMPoint(board.pixelW * 0.75, board.pixelH * 0.95));
+    const lg = ctx.createLinearGradient(sun.x, sun.y, shadeP.x, shadeP.y);
+    lg.addColorStop(0, 'rgba(255,236,190,0.16)');
+    lg.addColorStop(0.45, 'rgba(255,236,190,0)');
+    lg.addColorStop(1, 'rgba(20,30,70,0.2)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(0, 0, gw, gh);
+    // Fine dappled light so large plains don't read as flat colour.
+    ctx.globalCompositeOperation = 'soft-light';
+    for (let i = 0; i < state.width * state.height * 0.6; i++) {
+      const px = hash(i, 7, 31) * gw;
+      const py = hash(i, 9, 37) * gh;
+      const r = G * (0.5 + hash(i, 3, 41) * 1.1);
+      const rg = ctx.createRadialGradient(px, py, 0, px, py, r);
+      const lightP = hash(i, 5, 43) > 0.5;
+      rg.addColorStop(0, lightP ? 'rgba(255,250,220,0.28)' : 'rgba(0,10,30,0.22)');
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(px - r, py - r, r * 2, r * 2);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+  }
   // Glyphs carved into the frame, one per segment.
   const gs = G * 0.24;
   const mid = (b * G) / 2;

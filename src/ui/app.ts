@@ -136,6 +136,7 @@ export class App {
     let randomSize = 2;
     let fog = false;
     let jungle = true;
+    let plants = true;
     let theme: MapTheme | '' = '';
     const currentMap = () => random ?? MAP_BY_ID[mapId];
     const rollRandom = () => {
@@ -341,6 +342,12 @@ export class App {
         ),
         h(
           'label',
+          { title: 'Honeyfruit heals, Blast Cones hurt nearby enemies and Scryer\'s Blooms shield and reveal. Any unit can use one by ending its move on it.' },
+          h('input', { type: 'checkbox', 'data-testid': 'opt-plants', checked: plants, onchange: (e: Event) => (plants = (e.target as HTMLInputElement).checked) }),
+          ' Plants',
+        ),
+        h(
+          'label',
           {},
           'Look ',
           h(
@@ -368,7 +375,7 @@ export class App {
         champion: s.champion,
         color: PLAYER_COLORS[seats.indexOf(s)],
       }));
-      this.play(createGame({ mapId: map.id, map, players, vpTarget, turnLimit, fog, jungle, theme: theme || undefined }));
+      this.play(createGame({ mapId: map.id, map, players, vpTarget, turnLimit, fog, jungle, plants, theme: theme || undefined }));
     };
 
     renderMaps();
@@ -382,7 +389,7 @@ export class App {
         h('h2', {}, 'Battlefield'),
         mapsEl,
         h('h2', {}, 'Summoners & Champion Select'),
-        h('p', { class: 'muted small' }, 'Each summoner picks one or two regions to recruit from and locks in one champion from them. A single-region army can master its region all the way to the tier-11 finale; a two-region army has more variety but caps at mastery 10. Only champions can take Nexuses, Turrets and Inhibitors. Summoners take turns in order; later summoners start with +25 VP per earlier one.'),
+        h('p', { class: 'muted small setup-help' }, 'Each summoner picks one or two regions to recruit from and locks in one champion from them. A single-region army can master its region all the way to the tier-11 finale; a two-region army has more variety but caps at mastery 10. Only champions can take Nexuses, Turrets and Inhibitors. Summoners take turns in order; later summoners start with +25 VP per earlier one.'),
         seatsEl,
         h('h2', {}, 'Rules'),
         optsEl,
@@ -685,7 +692,9 @@ export class App {
         h('li', {}, 'Press End Turn (E) when you are done. Use "Ready units" (Enter) to mark every unit that has not acted yet.'),
       ),
       h('h3', {}, 'Champions'),
-      h('p', {}, 'Every summoner locks in one champion from their regions (two champions per region). Only champions can capture a Nexus, Turret or Inhibitor. Each champion has an ultimate (R) with a cooldown in turns: strikes, executes, area blasts, piercing beams, multi-target volleys, quakes around the champion, or heals for nearby allies. Many also stun (the target loses its next turn and cannot counter-attack), shield the champion, drain health, or refund their cooldown on a kill. If your champion is slain, respawn them at a Nexus for 40 gold.'),
+      h('p', {}, 'Every summoner locks in one champion from their regions (two champions per region). Champions capture a Nexus, Turret or Inhibitor at once; regular units take two turns (start the capture, and the structure is yours at the start of your next turn if the unit is still standing there). Complete a region\u2019s mastery ladder and that region\u2019s other champion joins your summon list as a second champion (one at a time). Each champion has an ultimate (R) with a cooldown in turns: strikes, executes, area blasts, piercing beams, multi-target volleys, quakes around the champion, or heals for nearby allies. Many also stun (the target loses its next turn and cannot counter-attack), shield the champion, drain health, or refund their cooldown on a kill. If your champion is slain, respawn them at a Nexus for 40 gold.'),
+      h('h3', {}, 'Plants'),
+      h('p', {}, 'Honeyfruit (heal 3 HP), Blast Cones (2 damage to adjacent enemies) and Scryer\u2019s Blooms (a shield and a burst of vision) grow on the map. Any unit, not just your champion, uses one by ending its move on it. Used plants grow back after 4 rounds.'),
       h('h3', {}, 'Mastery'),
       h('p', {}, 'You recruit from one or two regions plus the jungle. Mastery caps at 10 with two regions; only a single-region army can reach mastery 11 and summon its final unit. Each region starts at mastery 2, so you can summon its tier 1 and 2 units. Summon a unit of your current mastery tier to raise it, unlocking the next unit. Jungle and epic monsters need your best mastery to reach their tier. Rival regions (Demacia–Noxus, Ionia–Noxus, Piltover–Zaun, Shurima–Icathia) lose mastery when you favour their enemy, and favouring the Shadow Isles weakens all your other masteries a little.'),
       h('h3', {}, 'Combat'),
@@ -699,6 +708,8 @@ export class App {
         h('li', {}, 'SPACE: select the next unit that hasn’t acted. ENTER: toggle Ready units markers.'),
         h('li', {}, 'E: end turn. S: summon. W: wait. C: capture. R: ultimate. Esc or right-click: cancel.'),
         h('li', {}, 'Arrow keys or drag: pan the map. Mouse wheel or +/-: zoom. F: fit map.'),
+        h('li', {}, 'Hold the middle mouse button (or right-drag, or Shift+drag) and move left/right to turn the map, up/down to tilt it. Shift+wheel also tilts.'),
+        h('li', {}, 'Touch: one finger pans, pinch zooms, twist two fingers to turn, and drag two fingers up or down to tilt, like Google Maps.'),
       ),
       h('p', { class: 'disclaimer' }, DISCLAIMER),
     );

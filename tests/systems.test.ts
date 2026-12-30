@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { gainXp, resolveAttack } from '../src/core/combat';
 import { applyCommand, beginTurn, createGame } from '../src/core/game';
 import { jungleReward } from '../src/core/jungle';
-import { idx, incomeFor, PILTOVER_BONUS } from '../src/core/queries';
+import { BLAST_DAMAGE, HONEY_HEAL, PLANT_REGROW, plantRound, SCRYER_SHIELD } from '../src/core/plants';
+import { ALLEGIANCE_PER_LEVEL, allegianceCap, allegianceLevel, idx, incomeFor, PILTOVER_BONUS, summonOptions, summonTiles } from '../src/core/queries';
+import { championsFor } from '../src/data/champions';
+import { getDef } from '../src/data/units';
 import { rankOf, unitStats } from '../src/core/stats';
 import { hasLineOfSight, visibleTiles } from '../src/core/vision';
 import type { GameEvent, GameState, PlayableRegionId, Unit } from '../src/core/types';
 import { randomMap } from '../src/data/random-map';
 
-function duel(extra: { fog?: boolean; jungle?: boolean } = {}): GameState {
+function duel(extra: { fog?: boolean; jungle?: boolean; plants?: boolean } = {}): GameState {
   return createGame({
     mapId: 'fields-of-valor',
     players: [
@@ -180,5 +183,130 @@ describe('fog of war', () => {
     expect(vis[idx(s, enemy.x, enemy.y)]).toBe(0);
     const off = duel({ fog: false });
     expect(visibleTiles(off, 0).every((v) => v === 1)).toBe(true);
+  });
+});
+
+describe('plants', () => {
+  const plantGame = () => {
+    const s = duel({ fog: true });
+    clear(s);
+    s.current = 0;
+    s.plants = [];
+    return s;
+  };
+
+  it('are scattered fairly on new maps and can be turned off', () => {
+    const s = duel();
+    expect(s.plants!.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(s.plants!.map((p) => p.kind)).size).toBe(3);
+    for (const p of s.plants!) expect(s.structures.some((st) => st.x === p.x && st.y === p.y)).toBe(false);
+    expect(duel({ plants: false }).plants).toBeUndefined();
+  });
+
+  it('Honeyfruit heals any hurt unit that ends its move on it, then regrows', () => {
+    const s = plantGame();
+    s.plants = [{ x: 4, y: 3, kind: 'honeyfruit' }];
+    const u = place(s, 0, 'demacia-militia', 3, 3);
+    u.hp = 5;
+    const r = applyCommand(s, { type: 'unit', unitId: u.id, dest: { x: 4, y: 3 }, action: { kind: 'wait' } });
+    expect(r.ok).toBe(true);
+    expect(r.events.some((e) => e.type === 'plant')).toBe(true);
+    expect(u.hp).toBe(5 + HONEY_HEAL);
+    expect(s.plants[0].regrow).toBe(s.round + PLANT_REGROW);
+    const events: GameEvent[] = [];
+    u.x = 0;
+    s.round = s.plants[0].regrow!;
+    plantRound(s, events);
+    expect(s.plants[0].regrow).toBeUndefined();
+    expect(events[0]).toMatchObject({ type: 'plantGrow', kind: 'honeyfruit' });
+  });
+
+  it('is left alone when it would do nothing', () => {
+    const s = plantGame();
+    s.plants = [{ x: 4, y: 3, kind: 'honeyfruit' }];
+    const u = place(s, 0, 'demacia-militia', 3, 3);
+    applyCommand(s, { type: 'unit', unitId: u.id, dest: { x: 4, y: 3 }, action: { kind: 'wait' } });
+    expect(s.plants[0].regrow).toBeUndefined();
+  });
+
+  it('Blast Cones hurt adjacent enemies and Scryer\'s Bloom shields and reveals', () => {
+    const s = plantGame();
+    s.plants = [
+      { x: 4, y: 3, kind: 'blastcone' },
+      { x: 4, y: 8, kind: 'scryer' },
+    ];
+    const a = place(s, 0, 'demacia-militia', 3, 3);
+    const foe = place(s, 1, 'noxus-legionnaire', 5, 3);
+    applyCommand(s, { type: 'unit', unitId: a.id, dest: { x: 4, y: 3 }, action: { kind: 'wait' } });
+    expect(foe.hp).toBe(10 - BLAST_DAMAGE);
+    const b = place(s, 0, 'demacia-militia', 3, 8);
+    const far = { x: 4, y: 12 };
+    expect(visibleTiles(s, 0)[idx(s, far.x, far.y)]).toBe(0);
+    applyCommand(s, { type: 'unit', unitId: b.id, dest: { x: 4, y: 8 }, action: { kind: 'wait' } });
+    expect(b.shield).toBe(SCRYER_SHIELD);
+    expect(visibleTiles(s, 0)[idx(s, far.x, far.y)]).toBe(1);
+  });
+});
+
+describe('capturing and second champions', () => {
+  it('regular units take two turns to capture; champions take one', () => {
+    const s = duel();
+    clear(s);
+    s.structures = [{ x: 3, y: 3, kind: 'village', owner: null }, { x: 6, y: 6, kind: 'village', owner: null }];
+    const militia = place(s, 0, 'demacia-militia', 2, 3);
+    const garen = place(s, 0, 'demacia-garen', 5, 6);
+    place(s, 1, 'noxus-darius', 9, 0);
+    s.current = 0;
+    expect(applyCommand(s, { type: 'unit', unitId: militia.id, dest: { x: 3, y: 3 }, action: { kind: 'capture' } }).ok).toBe(true);
+    expect(s.structures[0].owner).toBeNull();
+    expect(s.structures[0].capturing).toEqual({ unitId: militia.id, owner: 0 });
+    expect(applyCommand(s, { type: 'unit', unitId: garen.id, dest: { x: 6, y: 6 }, action: { kind: 'capture' } }).ok).toBe(true);
+    expect(s.structures[1].owner).toBe(0);
+    applyCommand(s, { type: 'endTurn' });
+    expect(s.structures[0].owner).toBeNull();
+    const events = applyCommand(s, { type: 'endTurn' }).events;
+    expect(s.structures[0].owner).toBe(0);
+    expect(s.structures[0].capturing).toBeUndefined();
+    expect(events.some((e) => e.type === 'capture' && e.x === 3)).toBe(true);
+  });
+
+  it('cancels a capture when the unit leaves', () => {
+    const s = duel();
+    clear(s);
+    s.structures = [{ x: 3, y: 3, kind: 'village', owner: null }];
+    const militia = place(s, 0, 'demacia-militia', 3, 3);
+    place(s, 1, 'noxus-darius', 9, 0);
+    s.current = 0;
+    applyCommand(s, { type: 'unit', unitId: militia.id, dest: { x: 3, y: 3 }, action: { kind: 'capture' } });
+    militia.acted = false;
+    applyCommand(s, { type: 'unit', unitId: militia.id, dest: { x: 4, y: 3 }, action: { kind: 'wait' } });
+    applyCommand(s, { type: 'endTurn' });
+    applyCommand(s, { type: 'endTurn' });
+    expect(s.structures[0].owner).toBeNull();
+  });
+
+  it('unlocks the other champion of a region once its ladder is complete', () => {
+    const s = createGame({
+      mapId: 'fields-of-valor',
+      players: [
+        { name: 'A', kind: 'human', regions: ['demacia'] },
+        { name: 'B', kind: 'human', regions: ['noxus'] },
+      ],
+      seed: 42,
+    });
+    const p = s.players[0];
+    const other = championsFor(['demacia']).find((d) => d.id !== p.champion)!;
+    const opt = () => summonOptions(s, 0).find((o) => o.def.id === other.id)!;
+    expect(opt().locked).toBeTruthy();
+    p.allegiance.demacia = ALLEGIANCE_PER_LEVEL * allegianceCap(p);
+    expect(allegianceLevel(p, 'demacia')).toBe(allegianceCap(p));
+    expect(opt().locked).toBeNull();
+    p.mana = 1000;
+    const nexus = s.structures.find((st) => st.kind === 'nexus' && st.owner === 0)!;
+    const at = summonTiles(s, 0, other)[0];
+    expect(nexus).toBeTruthy();
+    expect(applyCommand(s, { type: 'summon', at, defId: other.id }).ok).toBe(true);
+    expect(s.units.filter((u) => u.owner === 0 && getDef(u.defId).archetype === 'commander')).toHaveLength(2);
+    expect(opt().locked).toBeTruthy();
   });
 });
